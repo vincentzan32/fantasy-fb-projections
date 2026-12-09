@@ -1,0 +1,128 @@
+"""SQLAlchemy ORM models. Each table has a natural-key unique constraint so ingest can upsert."""
+
+from datetime import date, datetime
+
+from sqlalchemy import (
+    JSON,
+    Column,
+    Date,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from ffproj.ingest.clean import PLAYER_WEEK_STAT_COLUMNS
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Player(Base):
+    __tablename__ = "players"
+
+    gsis_id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str | None] = mapped_column(String)
+    position: Mapped[str | None] = mapped_column(String(4))
+    birth_date: Mapped[date | None] = mapped_column(Date)
+    pfr_id: Mapped[str | None] = mapped_column(String, index=True)
+    espn_id: Mapped[str | None] = mapped_column(String, index=True)
+    sleeper_id: Mapped[str | None] = mapped_column(String, index=True)
+
+
+class Game(Base):
+    __tablename__ = "games"
+
+    game_id: Mapped[str] = mapped_column(String, primary_key=True)
+    season: Mapped[int] = mapped_column(Integer, index=True)
+    week: Mapped[int] = mapped_column(Integer)
+    game_type: Mapped[str] = mapped_column(String(4))  # REG, WC, DIV, CON, SB
+    game_date: Mapped[date | None] = mapped_column(Date)
+    gametime: Mapped[str | None] = mapped_column(String(8))
+    home_team: Mapped[str] = mapped_column(String(4))
+    away_team: Mapped[str] = mapped_column(String(4))
+    home_score: Mapped[int | None] = mapped_column(Integer)
+    away_score: Mapped[int | None] = mapped_column(Integer)
+    home_rest: Mapped[int | None] = mapped_column(Integer)
+    away_rest: Mapped[int | None] = mapped_column(Integer)
+    spread_line: Mapped[float | None] = mapped_column(Float)  # + means home favored
+    total_line: Mapped[float | None] = mapped_column(Float)
+    div_game: Mapped[int | None] = mapped_column(Integer)
+    roof: Mapped[str | None] = mapped_column(String(16))
+
+
+class PlayerWeek(Base):
+    """One player's box score for one game, plus fantasy points."""
+
+    __tablename__ = "player_weeks"
+    __table_args__ = (UniqueConstraint("player_id", "season", "week", "season_type"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    player_id: Mapped[str] = mapped_column(String, index=True)
+    player_name: Mapped[str | None] = mapped_column(String)
+    position: Mapped[str] = mapped_column(String(4))
+    season: Mapped[int] = mapped_column(Integer, index=True)
+    week: Mapped[int] = mapped_column(Integer)
+    season_type: Mapped[str] = mapped_column(String(4))  # REG or POST
+    game_id: Mapped[str | None] = mapped_column(String)
+    team: Mapped[str | None] = mapped_column(String(4))
+    opponent: Mapped[str | None] = mapped_column(String(4))
+    fantasy_points_ppr: Mapped[float] = mapped_column(Float)
+    fantasy_points_ppr_nflverse: Mapped[float | None] = mapped_column(Float)
+
+
+# The ~30 raw stat columns are all nullable floats; add them to the table programmatically
+# rather than writing out 30 near-identical lines. (They're table columns used by Core
+# inserts and pandas reads, not ORM attributes.)
+for _col in PLAYER_WEEK_STAT_COLUMNS:
+    PlayerWeek.__table__.append_column(Column(_col, Float, nullable=True))
+
+
+class SnapCount(Base):
+    __tablename__ = "snap_counts"
+    __table_args__ = (UniqueConstraint("player_id", "game_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    player_id: Mapped[str] = mapped_column(String, index=True)
+    game_id: Mapped[str] = mapped_column(String)
+    season: Mapped[int] = mapped_column(Integer, index=True)
+    week: Mapped[int] = mapped_column(Integer)
+    game_type: Mapped[str] = mapped_column(String(4))
+    team: Mapped[str | None] = mapped_column(String(4))
+    offense_snaps: Mapped[float | None] = mapped_column(Float)
+    offense_pct: Mapped[float | None] = mapped_column(Float)
+
+
+class RosterWeek(Base):
+    __tablename__ = "roster_weeks"
+    __table_args__ = (UniqueConstraint("player_id", "season", "week"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    player_id: Mapped[str] = mapped_column(String, index=True)
+    season: Mapped[int] = mapped_column(Integer, index=True)
+    week: Mapped[int] = mapped_column(Integer)
+    game_type: Mapped[str | None] = mapped_column(String(4))
+    team: Mapped[str | None] = mapped_column(String(4))
+    position: Mapped[str | None] = mapped_column(String(4))
+    status: Mapped[str | None] = mapped_column(String(8))  # ACT, INA, RES, CUT, ...
+
+
+class Projection(Base):
+    """Model output for one player-week: point estimate plus quantiles (Phase 3+)."""
+
+    __tablename__ = "projections"
+    __table_args__ = (UniqueConstraint("player_id", "season", "week", "model_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    player_id: Mapped[str] = mapped_column(String, index=True)
+    season: Mapped[int] = mapped_column(Integer)
+    week: Mapped[int] = mapped_column(Integer)
+    position: Mapped[str] = mapped_column(String(4))
+    model_version: Mapped[str] = mapped_column(String(32))
+    mean: Mapped[float] = mapped_column(Float)
+    quantiles: Mapped[dict] = mapped_column(JSON)  # {"0.1": x, "0.5": y, "0.9": z, ...}
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
