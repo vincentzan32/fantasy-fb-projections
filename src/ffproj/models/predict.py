@@ -16,6 +16,7 @@ from ffproj.db.models import Projection
 from ffproj.db.upsert import upsert_df
 from ffproj.features.build import build_features, inference_targets
 from ffproj.features.load import Tables, load_tables
+from ffproj.models.book import load_book  # noqa: F401  (re-exported)
 from ffproj.models.train import ModelSet, target_names
 
 PRODUCTION_DIR = PROJECT_ROOT / "model_artifacts" / "current"
@@ -155,20 +156,3 @@ def run(engine: Engine, season: int | None = None, weeks: list[int] | None = Non
         books[fmt] = project_weeks(tables, season, weeks, model, fmt)
         save_projections(engine, books[fmt], season, version, fmt)
     return books
-
-
-def load_book(engine: Engine, season: int, weeks: list[int],
-              scoring: str = DEFAULT_FORMAT) -> dict[int, pd.DataFrame]:
-    """Read stored projections (one scoring format) back into the simulator's book format."""
-    with engine.connect() as conn:
-        df = pd.read_sql(text(
-            "select p.player_id, p.week, p.position, p.team, p.opponent, p.mean, p.quantiles, "
-            "pl.name as player_name from projections p "
-            "left join players pl on pl.gsis_id = p.player_id "
-            "where p.season = :s and p.week = any(:w) and p.scoring = :f"), conn,
-            params={"s": season, "w": [int(w) for w in weeks], "f": scoring})
-    q = pd.DataFrame(df["quantiles"].tolist(), index=df.index)
-    q.columns = [f"q{float(c):.2f}" for c in q.columns]
-    df = pd.concat([df.drop(columns="quantiles"), q], axis=1)
-    return {w: df[df["week"] == w].drop(columns="week").set_index("player_id")
-            for w in weeks}

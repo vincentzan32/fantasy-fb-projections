@@ -13,18 +13,21 @@ Every request is checked against two buckets: the client's own, and (for most ki
 overall one shared by everybody. The client's bucket keeps one person from crowding out the
 rest; the overall one caps the total even if the work arrives from many addresses.
 
-The counters live in this process's memory: right for one server process, which is how the
-app is deployed. With several processes or replicas each would count separately, and the
-buckets would need a shared store such as Redis.
+The buckets live in this process's memory. On a serverless host (Vercel) the app runs as
+many short-lived instances, each with its own memory, so with SHARED_RATE_LIMITS=true the
+two kinds that cost real money or quota, compute and chat, are also counted in Postgres
+(fixed windows, `shared_take`), which every instance sees.
 """
 
 import math
+import random
 import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request
+from sqlalchemy import Engine, text
 
 from ffproj.config import get_settings
 
@@ -167,8 +170,12 @@ def check(request: Request, kind: str, cost: float = 1) -> None:
     RATE_LIMITS=false turns every limit off (used by the end-to-end tests)."""
     if not get_settings().rate_limits:
         return
+    client = client_id(request)
     try:
-        limiter.take(kind, client_id(request), cost)
+        limiter.take(kind, client, cost)
+        if kind in SHARED_LIMITS and get_settings().shared_rate_limits:
+            from ffproj.db.session import get_engine
+            shared_take(get_engine(), kind, client, cost)
     except RateLimited as e:
         raise HTTPException(429, e.message(), headers={"Retry-After": str(e.retry_after)}) from e
 
@@ -183,3 +190,45 @@ def limit(kind: str, cost: float = 1):
     def charge(request: Request) -> None:
         check(request, kind, cost)
     return Depends(charge)
+
+
+# ----------------------------------------------------------------- shared (Postgres) limits
+# (per client, overall) per kind, in fixed windows. The overall compute cap is per day: on
+# Vercel's free plan, using up the month's CPU allowance pauses the whole site, and 600
+# units (about 5 minutes of simulation) a day stays well inside it.
+SHARED_LIMITS = {
+    "compute": (Limit(100, 600), Limit(600, 86_400)),
+    "chat": (Limit(20, 3600), Limit(300, 86_400)),
+}
+_UPSERT = text(
+    "insert into rate_counts (key, window_start, count) values (:k, :w, :n) "
+    "on conflict (key, window_start) do update set count = rate_counts.count + :n "
+    "returning count")
+
+
+def shared_take(engine: Engine, kind: str, client: str, cost: float = 1,
+                now: float | None = None) -> None:
+    """Count `cost` units of `kind` for `client` in Postgres, or raise RateLimited.
+
+    Both counters (the client's and the overall one) are incremented in one transaction;
+    if either goes over, the exception rolls the transaction back, so a refused request
+    costs nothing. Windows are fixed (they reset on the hour, the day, ...), which is
+    coarser than a token bucket but needs one row per key per window.
+    """
+    now = time.time() if now is None else now
+    per_client, overall = SHARED_LIMITS[kind]
+    with engine.begin() as conn:
+        refused = []
+        for key, lim, is_overall in ((f"{kind}:{client}"[:80], per_client, False),
+                                     (f"{kind}:{OVERALL}", overall, True)):
+            start = int(now // lim.per_seconds * lim.per_seconds)
+            count = conn.execute(_UPSERT, {"k": key, "w": start,
+                                           "n": min(cost, lim.capacity)}).scalar_one()
+            if count > lim.capacity:
+                refused.append((start + lim.per_seconds - now, is_overall))
+        if refused:
+            wait, is_overall = max(refused)
+            raise RateLimited(kind, wait, is_overall)  # rolls back the increments
+        if random.random() < 0.01:  # now and then, drop windows that have long ended
+            conn.execute(text("delete from rate_counts where window_start < :old"),
+                         {"old": int(now) - 2 * 86_400})

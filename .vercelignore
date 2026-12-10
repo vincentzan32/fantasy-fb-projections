@@ -1,0 +1,18 @@
+# Never uploaded by `vercel deploy`: secrets, local caches, and what the site doesn't use.
+.env
+.env.*
+!.env.example
+.venv
+.git
+data
+notebooks
+reports
+docs
+tests
+**/__pycache__
+.pytest_cache
+.ruff_cache
+frontend/node_modules
+frontend/dist
+frontend/test-results
+frontend/playwright-report

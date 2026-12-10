@@ -230,3 +230,7 @@ frontend/dist/
 # Playwright
 frontend/test-results/
 frontend/playwright-report/
+
+# Vercel CLI
+.vercel
+.env.local
