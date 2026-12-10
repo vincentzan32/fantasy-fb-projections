@@ -18,6 +18,11 @@ simulation, built for an 8-team full-PPR Sleeper league (ESPN is supported too).
 - **Playoff and championship odds:** simulates the rest of the league's schedule and its
   playoff bracket 10,000 times, using real rosters, records and the league's tiebreaker.
   Completed playoff weeks use the league's actual scores.
+- **Advisor:** one page that tells a manager what to do this week: lineup swaps, waiver
+  adds and K/DEF streams, IR stashes, and 2- and 3-way trade ideas with a drafted message
+  to copy (nothing is ever sent). Every option is judged by re-simulating the season. A
+  chat panel lets an LLM (Gemini by default) explain those numbers; it can only call our
+  own tools, never invent stats. Design notes: [docs/advisor.md](docs/advisor.md).
 
 ## Results (held-out 2025 season)
 
@@ -196,12 +201,15 @@ Three layers, each assuming the one below works:
 
 | Layer | Command | What it covers |
 |---|---|---|
-| Unit | `pytest -m "not integration"` | Scoring on hand-checked examples, cleaning, the leakage test, model routing, simulation determinism, league parsing, API with a fake service, idempotent upserts |
-| Integration | `pytest -m integration` | The real database, model files, Sleeper league and FastAPI app together: unique natural keys, every team playing each week is projected, sane quantiles, every endpoint on real data, migrations up/down/up (on the test DB only) |
-| End-to-end | `cd frontend && npm run e2e` | A real browser (installed Edge via Playwright) through every page: filters, search, start/sit, trade, playoff odds, theme. Fails on any console error |
+| Unit | `pytest -m "not integration"` | Scoring on hand-checked examples, cleaning, the leakage test, model routing, simulation determinism, league parsing, API with a fake service, idempotent upserts, the advisor on a synthetic league (fixed seed, legal lineups and trades), chat with a fake LLM |
+| Integration | `pytest -m integration` | The real database, model files, Sleeper league and FastAPI app together: unique natural keys, every team playing each week is projected, sane quantiles, every endpoint on real data, every advisor recommendation legal on the real league, migrations up/down/up (on the test DB only) |
+| End-to-end | `cd frontend && npm run e2e` | A real browser (installed Edge via Playwright) through every page: filters, search, start/sit, trade, playoff odds, theme, and the Advisor (cards, copy button, chat, busy message). Fails on any console error |
 
 `pytest` runs the first two; integration tests skip when the app database has no
-projections (as in CI). End-to-end tests need both servers running. Lint: `ruff check .`
+projections (as in CI). The `app` end-to-end tests need both dev servers running; the
+`advisor` ones start their own API on :8001 with the fake LLM provider (no API calls) and
+serve a production build on :5174. One opt-in test calls Gemini for real:
+`FFPROJ_LIVE_LLM=1 pytest tests/integration/test_live_llm.py`. Lint: `ruff check .`
 
 ### Connecting your league
 **Sleeper** has a public API, so all it needs is your league ID: the number in
