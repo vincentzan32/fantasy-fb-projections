@@ -1,0 +1,47 @@
+{
+  "features": [
+    "roll3_fantasy_points_ppr",
+    "roll5_fantasy_points_ppr",
+    "std_fantasy_points_ppr",
+    "roll8_fp_std",
+    "roll5_fp_max",
+    "def_roll5_pts_allowed",
+    "def_std_pts_allowed",
+    "prev_season_ppg",
+    "prev_season_games",
+    "games_season",
+    "games_career",
+    "weeks_since_last_game",
+    "is_home",
+    "team_spread",
+    "total_line",
+    "implied_team_total",
+    "opp_implied_total",
+    "rest_days",
+    "opp_rest_days",
+    "div_game",
+    "is_dome",
+    "week",
+    "position"
+  ],
+  "per_position": false,
+  "quantile_offsets": {
+    "q0.05": -0.3122052459388361,
+    "q0.10": -0.30721154339527323,
+    "q0.25": -0.3335232867926996,
+    "q0.50": -0.01747321088619458,
+    "q0.75": -0.08135802847858997,
+    "q0.90": -0.08661612628246013,
+    "q0.95": -0.01488528188499939
+  },
+  "keys": [
+    "mean",
+    "q0.05",
+    "q0.10",
+    "q0.25",
+    "q0.50",
+    "q0.75",
+    "q0.90",
+    "q0.95"
+  ]
+}

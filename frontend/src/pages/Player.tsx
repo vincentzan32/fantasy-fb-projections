@@ -1,0 +1,102 @@
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { api } from '../api'
+import { GamesChart, RangeAxis, RangeBar, RangeKey } from '../components/charts'
+import { EmptyState, ErrorBox, Icon, Loading, PageTitle, PlayerSearch, PositionBadge, StatTile } from '../components/ui'
+import { pts, useAsync } from '../hooks'
+
+export default function Player() {
+  const { id } = useParams()
+  const nav = useNavigate()
+  const detail = useAsync(() => (id ? api.player(id) : Promise.resolve(undefined)), [id])
+  const d = detail.data
+  const head = d?.projection ?? d?.upcoming[0]
+  const domain: [number, number] = [
+    Math.min(0, ...(d?.upcoming ?? []).map((u) => u.quantiles['0.10'])),
+    Math.max(10, ...(d?.upcoming ?? []).map((u) => u.quantiles['0.90'])),
+  ]
+  const recent = d?.recent ?? []
+  const last3 = recent.slice(-3)
+  const avg3 = last3.length ? last3.reduce((s, g) => s + g.points, 0) / last3.length : null
+
+  return (
+    <div>
+      <div className="mb-6 max-w-md"><PlayerSearch onSelect={(p) => nav(`/player/${p.player_id}`)} placeholder="Search any player…" /></div>
+      {!id && (
+        <EmptyState icon={<Icon.search />} title="Look up a player">
+          See a player's projection for every remaining week, their range of outcomes and recent scoring.
+          Or browse the <Link to="/" className="font-medium text-[var(--accent)]">projections</Link>.
+        </EmptyState>
+      )}
+      {detail.error && <ErrorBox error={detail.error} />}
+      {id && !d && !detail.error && <Loading label="Loading player…" />}
+      {d && !head && <EmptyState icon={<Icon.alert />} title="No projections">This player has no remaining projected games.</EmptyState>}
+      {d && head && (
+        <>
+          <PageTitle
+            eyebrow={<span className="flex items-center gap-2"><PositionBadge pos={head.position} /><span>{head.team}</span></span>}
+            title={head.name ?? 'Player'} />
+          <div className="grid gap-5 lg:grid-cols-5">
+            <section className="card p-6 lg:col-span-3">
+              <div className="flex items-baseline justify-between">
+                <h2 className="font-semibold">Week {head.week} <span className="muted font-normal">vs {head.opponent}</span></h2>
+                <RangeKey />
+              </div>
+              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <StatTile label="Projected" value={pts(head.mean)} sub="mean points" />
+                <StatTile label="Floor" value={pts(head.quantiles['0.10'])} sub="10th percentile" />
+                <StatTile label="Ceiling" value={pts(head.quantiles['0.90'])} sub="90th percentile" />
+                <StatTile label="Last 3" value={avg3 != null ? pts(avg3) : '–'} sub="avg points" />
+              </div>
+              <div className="mt-6 overflow-x-auto">
+                <RangeAxis domain={domain} width={460} />
+                <RangeBar q={head.quantiles} mean={head.mean} domain={domain} width={460} label={`Week ${head.week}`} />
+              </div>
+              <p className="muted mt-2 text-xs">80% of simulated outcomes land between {pts(head.quantiles['0.10'])} and {pts(head.quantiles['0.90'])} points.</p>
+            </section>
+            <section className="card p-6 lg:col-span-2">
+              <h2 className="font-semibold">Recent games</h2>
+              <p className="muted mb-3 text-xs">Full-PPR points, last {recent.length} games played</p>
+              {recent.length ? <div className="overflow-x-auto"><GamesChart games={recent} width={380} /></div> : <p className="muted text-sm">No games yet.</p>}
+              <details className="mt-2 text-sm">
+                <summary className="muted cursor-pointer text-xs">Show as table</summary>
+                <table className="mt-2 w-full text-sm">
+                  <tbody>
+                    {recent.map((g) => (
+                      <tr key={`${g.season}-${g.week}`}><td className="muted py-0.5">{g.season} W{g.week}</td><td>vs {g.opponent}</td><td className="tabular text-right">{pts(g.points)}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </details>
+            </section>
+            <section className="card overflow-hidden lg:col-span-5">
+              <h2 className="px-6 pt-5 pb-3 font-semibold">Rest of season</h2>
+              <div className="overflow-x-auto">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th className="py-2.5 pr-2 pl-6">Week</th><th className="px-2">Opp</th>
+                      <th className="px-2 text-right">Proj</th><th className="px-2 text-right">Floor–ceiling</th>
+                      <th className="hidden px-6 py-1 md:table-cell"><RangeAxis domain={domain} width={340} /></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {d.upcoming.map((u) => (
+                      <tr key={u.week}>
+                        <td className="py-2 pr-2 pl-6 font-semibold">{u.week}</td>
+                        <td className="muted px-2 text-xs font-medium">vs {u.opponent}</td>
+                        <td className="tabular px-2 text-right text-[15px] font-bold">{pts(u.mean)}</td>
+                        <td className="muted tabular px-2 text-right text-xs">{pts(u.quantiles['0.10'])}–{pts(u.quantiles['0.90'])}</td>
+                        <td className="hidden px-6 md:table-cell"><RangeBar q={u.quantiles} mean={u.mean} domain={domain} width={340} label={`Week ${u.week}`} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="muted px-6 py-3 text-xs">Weeks missing from this list are byes, or weeks the player isn't on an active roster.</p>
+            </section>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}

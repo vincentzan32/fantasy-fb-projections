@@ -1,0 +1,166 @@
+"""FastAPI app. Run locally: uvicorn ffproj.api.main:app --reload"""
+
+import os
+
+import numpy as np
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+
+from ffproj.api import schemas
+from ffproj.api.service import Service
+from ffproj.config import get_settings
+from ffproj.db.session import get_engine
+from ffproj.simulate import engine as sim
+
+app = FastAPI(title="Fantasy Football Projections", version="1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.environ.get("FRONTEND_ORIGINS", "*").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+_service: Service | None = None
+
+
+def get_service() -> Service:
+    global _service
+    if _service is None:
+        _service = Service(get_engine())
+    return _service
+
+
+def _not_found(e: Exception):
+    raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+def _league_or_503(svc: Service):
+    try:
+        return svc.league()
+    except RuntimeError as e:  # league not configured
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    except Exception as e:  # ESPN unreachable / bad cookies
+        raise HTTPException(status_code=502, detail=f"league fetch failed: {e}") from e
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/meta", response_model=schemas.Meta)
+def meta(svc: Service = Depends(get_service)):
+    season, weeks, version, updated = svc.projection_status()
+    return {"season": season or 0, "next_week": min(weeks) if weeks else 0,
+            "model_version": version, "projections_updated": updated,
+            "league_configured": bool(get_settings().league_id)
+            or get_settings().league_platform == "demo"}
+
+
+@app.get("/players/search", response_model=list[schemas.PlayerHit])
+def search_players(q: str = Query(min_length=2), week: int | None = None,
+                   svc: Service = Depends(get_service)):
+    """Search by any part of a name (case/punctuation-insensitive). `week` limits results to
+    players with a projection that week."""
+    return svc.search(q, week=week)
+
+
+@app.get("/projections", response_model=list[schemas.Projection])
+def projections(week: int | None = None, position: str | None = None,
+                limit: int = Query(100, le=500), svc: Service = Depends(get_service)):
+    try:
+        season, w, proj = svc.week_or_next(week)
+    except LookupError as e:
+        _not_found(e)
+    if position:
+        proj = proj[proj["position"] == position.upper()]
+    proj = proj.sort_values("mean", ascending=False).head(limit)
+    return [svc.to_projection(pid, r, season, w) for pid, r in proj.iterrows()]
+
+
+@app.get("/players/{player_id}/projection", response_model=schemas.PlayerDetail)
+def player_projection(player_id: str, week: int | None = None,
+                      svc: Service = Depends(get_service)):
+    try:
+        season, w, proj = svc.week_or_next(week)
+    except LookupError as e:
+        _not_found(e)
+    _, book = svc.book()
+    upcoming = [svc.to_projection(player_id, b.loc[player_id], season, wk)
+                for wk, b in sorted(book.items()) if player_id in b.index]
+    current = (svc.to_projection(player_id, proj.loc[player_id], season, w)
+               if player_id in proj.index else None)
+    if current is None and not upcoming:
+        raise HTTPException(404, f"no projections for player {player_id}")
+    return {"projection": current, "upcoming": upcoming, "recent": svc.recent_games(player_id)}
+
+
+@app.get("/startsit", response_model=schemas.StartSit)
+def start_sit(a: str, b: str, week: int | None = None,
+              n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
+              svc: Service = Depends(get_service)):
+    try:
+        season, w, proj = svc.week_or_next(week)
+    except LookupError as e:
+        _not_found(e)
+    for pid in (a, b):
+        if pid not in proj.index:
+            raise HTTPException(404, f"player {pid} has no projection for week {w} (bye/out?)")
+    r = sim.start_sit(proj.loc[a], proj.loc[b], n_sims=n_sims, seed=0)
+    return {"week": w, "a": svc.to_projection(a, proj.loc[a], season, w),
+            "b": svc.to_projection(b, proj.loc[b], season, w),
+            "p_a": r["p_a"], "p_b": r["p_b"], "a_range": r["a"], "b_range": r["b"],
+            "margin": r["margin"], "n_sims": n_sims}
+
+
+@app.get("/league", response_model=schemas.LeagueInfo)
+def league_info(svc: Service = Depends(get_service)):
+    league, unmatched = _league_or_503(svc)
+    _, book = svc.book()
+    nxt = book.get(league.current_week)
+    players = svc.players().set_index("gsis_id")
+    teams = []
+    for t in league.teams:
+        roster = []
+        for pid in t.player_ids:
+            p = players.loc[pid] if pid in players.index else None
+            roster.append({
+                "player_id": pid, "name": None if p is None else p["name"],
+                "position": None if p is None else p["position"],
+                "team": nxt.loc[pid, "team"] if nxt is not None and pid in nxt.index else None,
+                "next_week_mean": (round(float(nxt.loc[pid, "mean"]), 2)
+                                   if nxt is not None and pid in nxt.index else None),
+                "out_this_week": pid in league.unavailable_now,
+            })
+        roster.sort(key=lambda r: -(r["next_week_mean"] or 0))
+        teams.append({"team_id": t.team_id, "name": t.name, "wins": t.wins,
+                      "losses": t.losses, "ties": t.ties, "points_for": t.points_for,
+                      "roster": roster})
+    return {"name": league.name, "season": league.season, "current_week": league.current_week,
+            "regular_season_weeks": league.regular_season_weeks,
+            "playoff_teams": league.playoff_teams, "slots": league.slots, "teams": teams,
+            "unmatched_players": unmatched, "notes": league.notes}
+
+
+@app.get("/league/playoff-odds", response_model=schemas.PlayoffOdds)
+def playoff_odds(n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
+                 svc: Service = Depends(get_service)):
+    league, _ = _league_or_503(svc)
+    _, book = svc.book()
+    odds = sim.playoff_odds(league, book, n_sims=n_sims, seed=0)
+    return {"league": league.name, "season": league.season,
+            "weeks_remaining": league.remaining_weeks, "playoff_teams": league.playoff_teams,
+            "tiebreaker": league.tiebreaker, "n_sims": n_sims,
+            "playoff_weeks": league.playoff_weeks,
+            "teams": odds.replace({np.nan: None}).to_dict(orient="records")}
+
+
+@app.post("/trade/evaluate", response_model=schemas.TradeResult)
+def trade_evaluate(req: schemas.TradeRequest, svc: Service = Depends(get_service)):
+    league, _ = _league_or_503(svc)
+    _, book = svc.book()
+    try:
+        return sim.evaluate_trade(league, book, req.team_a, req.team_b, req.a_gives,
+                                  req.b_gives, n_sims=req.n_sims, seed=0)
+    except (ValueError, KeyError, StopIteration) as e:
+        raise HTTPException(400, f"invalid trade: {e}") from e

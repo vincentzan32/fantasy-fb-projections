@@ -1,0 +1,22 @@
+import pytest
+from sqlalchemy import create_engine, text
+
+from ffproj.config import get_settings
+from ffproj.db.models import Base
+from ffproj.db.session import normalize_db_url
+
+
+@pytest.fixture
+def db_engine():
+    """Fresh schema in the test database; skips if Postgres isn't reachable."""
+    engine = create_engine(normalize_db_url(get_settings().test_database_url))
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("select 1"))
+    except Exception:
+        pytest.skip("test database not available")
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    yield engine
+    Base.metadata.drop_all(engine)
+    engine.dispose()

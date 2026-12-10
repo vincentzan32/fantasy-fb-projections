@@ -1,2 +1,248 @@
 # fantasy-fb-projections
-ML-powered fantasy football projections with Monte Carlo start/sit, trade, and playoff-odds simulation
+
+ML-powered fantasy football projections with Monte Carlo start/sit, trade, and playoff-odds
+simulation, built for an 8-team full-PPR Sleeper league (ESPN is supported too).
+
+**Live app:** _not deployed yet (see [Deploy](#deploy))_
+
+![Weekly projections](docs/screenshots/rankings.png)
+
+## What it does
+
+- **Projects every player's weekly fantasy points**, kickers and team defenses included,
+  with LightGBM models trained on 2018–2025 NFL data, and a **calibrated range**
+  (5th–95th percentile) for each projection.
+- **Start/sit:** the probability that player A outscores player B, from 10,000 simulated games.
+- **Trade evaluator:** simulated rest-of-season points and playoff odds for both teams,
+  before vs. after a trade.
+- **Playoff and championship odds:** simulates the rest of the league's schedule and its
+  playoff bracket 10,000 times, using real rosters, records and the league's tiebreaker.
+  Completed playoff weeks use the league's actual scores.
+
+## Results (held-out 2025 season)
+
+The model was trained on 2018–2023, tuned on 2024, and evaluated **once** on 2025.
+
+| Position | Model MAE | Last-3 MAE | Season-avg MAE | Model RMSE | Best baseline RMSE | Model Spearman | Best baseline Spearman |
+|---|---|---|---|---|---|---|---|
+| **All** | **4.09** | 4.68 | 4.44 | **5.94** | 6.38 | **0.64** | 0.59 |
+| QB | **6.04** | 6.86 | 6.63 | **7.70** | 8.65 | **0.52** | 0.44 |
+| RB | **4.10** | 4.66 | 4.31 | **6.11** | 6.40 | **0.73** | 0.71 |
+| WR | **3.96** | 4.53 | 4.38 | **5.76** | 6.18 | **0.67** | 0.61 |
+| TE | **3.32** | 3.85 | 3.59 | **4.96** | 5.25 | **0.64** | 0.59 |
+
+Kickers and team defenses have their own smaller model (same split, same baselines):
+
+| Position | Model MAE | Last-3 MAE | Season-avg MAE | Model RMSE | Best baseline RMSE | Model Spearman | Best baseline Spearman |
+|---|---|---|---|---|---|---|---|
+| K | **3.84** | 4.39 | 4.16 | **4.80** | 5.23 | **0.14** | 0.12 |
+| DEF | **4.74** | 5.40 | 5.10 | **5.94** | 6.55 | **0.29** | 0.08 |
+
+Points use the league's scoring (full PPR, interceptions −1, Sleeper's standard K and DEF
+scoring).
+
+- **MAE 7.9% and RMSE 6.9% better than the best baseline.** Among fantasy-relevant
+  players (roughly the startable pool each week), MAE is 8.2% better.
+- **K/DEF: MAE 7.3% better.** Week-to-week rankings are noisy for every method, but the
+  model's Vegas and matchup features rank defenses far better than recent averages do.
+- **Spearman** is the rank correlation within position each week. It matters most for
+  start/sit, which is a ranking problem.
+- **Uncertainty is calibrated:** the 80% interval contains 80.2% of actual 2025 outcomes,
+  and the 50% interval contains 51.3%.
+- MAE is reported for the median model and RMSE for the mean model, because each model
+  minimizes that metric (explained below).
+
+Full report with plots: [`reports/backtest.md`](reports/backtest.md).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    NFL[nflverse<br/>nflreadpy] -->|scripts/ingest.py| PG[(Postgres)]
+    PG -->|features/build.py| FEAT[Feature table<br/>no leakage]
+    FEAT -->|scripts/train.py| MODEL[LightGBM<br/>mean + 7 quantiles]
+    MODEL -->|scripts/predict.py| PG
+    SLP[Sleeper / ESPN<br/>league API] --> API
+    PG --> API[FastAPI]
+    API --> SIM[Monte Carlo engine]
+    SIM --> API
+    API --> FE[React frontend]
+    CRON[Weekly cron<br/>scripts/refresh.py] -.-> NFL
+```
+
+```
+src/ffproj/
+  ingest/    nflverse loaders, PPR scoring, cleaning, Sleeper/ESPN league loaders
+  features/  leakage-safe feature engineering
+  models/    baselines, LightGBM training, evaluation, prediction
+  simulate/  quantile sampling, lineups, start/sit, playoff odds, trades
+  db/        SQLAlchemy models, idempotent upserts, Alembic migrations
+  api/       FastAPI routes, schemas, service layer
+scripts/     ingest, build_features, train, predict, refresh (weekly job)
+frontend/    React + TypeScript + Tailwind, hand-built SVG charts
+```
+
+## Design decisions
+
+### Data
+- **Scoring matches the league:** standard full PPR, except interceptions are −1 (as in the
+  league's Sleeper settings). It's configured once (`config.LEAGUE_SCORING`) and used for
+  stored points, training and projections. The Sleeper loader flags any setting that differs.
+- **Fantasy points are computed from raw stats, not taken on trust.** The audit against
+  nflverse's `fantasy_points_ppr` found 19 mismatches in 52,140 rows. Every one is +6
+  points from a fumble-recovery TD by an offensive player, which nflverse leaves out and
+  ESPN/Sleeper count.
+- **Kickers and team defenses** are stored in the same `player_weeks` table. A defense's ID
+  is its team code (`DET`), which is also Sleeper's ID for it. Its stats are the sum of the
+  team's defensive box scores, and points allowed follow Sleeper's rule: the opponent's
+  score minus its defensive TDs and safeties (the defense wasn't on the field for those).
+  They get their own LightGBM model rather than joining the offense one. They have none of
+  the usage features (targets, snaps) that drive offense, their signal is mostly Vegas
+  (team total for kickers, opponent total for defenses), and keeping them separate leaves
+  the offense model and its backtest untouched.
+- **Idempotent ingest:** every table has a natural key, and loads use
+  `INSERT … ON CONFLICT DO UPDATE`. Re-runs update rows in place, which also picks up late
+  stat corrections. Chunks are sized to stay under Postgres's 65,535 bind-parameter limit.
+- **ID mapping:** snap counts come from Pro Football Reference and use PFR IDs, while
+  everything else uses GSIS IDs. They're joined via the nflverse player directory, with a
+  99.9% match rate. Sleeper players map through `sleeper_id` (99% of projected players have
+  one), and ESPN players through `espn_id` with a name-plus-position fallback.
+
+### Features: no leakage by construction
+For each player, rolling stats are computed *including* each game. They're attached to the
+row being predicted with `merge_asof(..., allow_exact_matches=False)`, which joins the
+latest game **strictly before** that week. `tests/test_features.py` proves it with a
+perturbation test: scramble every stat from week N on, rebuild, and assert week N's
+features are unchanged. That covers every feature, including the opponent-defense ones.
+
+Training rows and upcoming-week rows go through **the same function**, so features can't
+drift between training and serving, and a test checks this too. Features include:
+- 3- and 5-game rolling averages and season-to-date averages of points, targets,
+  carries, snap share and target share
+- previous-season PPG
+- fantasy points the opponent allows to the position
+- Vegas spread and implied team total, rest days, home/away and age
+
+### Model
+- **One global LightGBM model with position as a feature**, rather than four per-position
+  models. It gets 4× the data, and signals like snap share and implied totals mean the same
+  thing at every position. Per-position models were also trained, and the global model won
+  on the validation season (MAE 4.445 vs 4.449), so it was kept.
+- **Time-based split only** (train 2018–23 / validate 2024 / test 2025). A random split
+  would leak future information into training through rolling features and league trends.
+- **Mean vs. median:** fantasy points are right-skewed, so the mean (minimizes squared
+  error) sits above the median (minimizes absolute error). The app shows the mean, because
+  expected points are what add up across a lineup. The MAE comparison uses the median model.
+
+### Uncertainty
+- **Quantile regression** (7 LightGBM models, 5th–95th percentile), not one residual
+  distribution per position. A boom-or-bust WR gets a wider band than a steady QB.
+- **Conformal calibration:** out of sample the raw quantiles were slightly too narrow (77%
+  coverage for a nominal 80%). Each quantile is shifted by the q-th quantile of its
+  residuals on the 2024 validation season. That brought 2025 coverage to 80.2%.
+
+### Simulation
+- **Sampling:** the 7 quantiles define a piecewise-linear inverse CDF, sampled with
+  `u ~ U(0,1)` (inverse-transform sampling). Each player's distribution is shifted so its
+  mean equals the mean projection, so simulated expected points match the displayed number.
+- **Lineups are chosen by projection, then scored by sampled outcomes.** Choosing the best
+  lineup after seeing the outcomes would be hindsight and would inflate every team.
+- **Trades use common random numbers:** before and after share the same player draws, so
+  the difference reflects the roster change rather than simulation noise.
+- **Rest-of-season projections** use form "as of now" with each future week's opponent,
+  Vegas line and bye (`build_features(..., asof=...)`). Without that, week 17 would look
+  like the player had missed three games.
+- **Playoff bracket:** brackets are encoded as data (seeds, or "winner of game k"), with no
+  reseeding and higher seed winning ties, which are Sleeper's defaults. All 10,000 brackets
+  are simulated at once with numpy indexing. Weeks already played use real scores.
+- **Deterministic:** everything is seeded, and tests assert identical output for a fixed
+  seed and that probabilities sum correctly (playoff odds sum to the number of playoff
+  spots, and each team's seed distribution sums to 1).
+
+### Known limitations
+- The model predicts points *given the player plays*. Injuries are handled only through
+  roster status: OUT/IR players are skipped for the current week, and players on reserve
+  get no projections until they're activated.
+- Players are simulated independently. Same-team correlation (a QB and his WR) and
+  game-script effects aren't modeled.
+- Kicker and defense points are computed from nflverse box scores and checked against
+  Sleeper's own stats: kickers match almost exactly, and 90% of defense-weeks match exactly
+  (98% within a point). The gap is special-teams fumble recoveries, which the league scores
+  at 1 point but nflverse doesn't separate from defensive recoveries (scored at 2).
+
+## Running locally
+
+Requirements: Python 3.11+, Docker, and Node 20+.
+
+```bash
+python -m venv .venv && .venv/Scripts/activate   # macOS/Linux: source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env                               # LEAGUE_PLATFORM=demo works with no league
+docker compose up -d                               # Postgres on localhost:5433
+
+alembic upgrade head
+python scripts/ingest.py          # 2018-current, ~5 min first time (cached to data/raw)
+python scripts/build_features.py
+python scripts/train.py           # backtest report + production model (optional: one is committed)
+python scripts/predict.py         # projections for every remaining week
+
+uvicorn ffproj.api.main:app --reload             # API on :8000, docs at /docs
+cd frontend && npm install && npm run dev        # app on :5173
+```
+
+### Testing
+
+Three layers, each assuming the one below works:
+
+| Layer | Command | What it covers |
+|---|---|---|
+| Unit | `pytest -m "not integration"` | Scoring on hand-checked examples, cleaning, the leakage test, model routing, simulation determinism, league parsing, API with a fake service, idempotent upserts |
+| Integration | `pytest -m integration` | The real database, model files, Sleeper league and FastAPI app together: unique natural keys, every team playing each week is projected, sane quantiles, every endpoint on real data, migrations up/down/up (on the test DB only) |
+| End-to-end | `cd frontend && npm run e2e` | A real browser (installed Edge via Playwright) through every page: filters, search, start/sit, trade, playoff odds, theme. Fails on any console error |
+
+`pytest` runs the first two; integration tests skip when the app database has no
+projections (as in CI). End-to-end tests need both servers running. Lint: `ruff check .`
+
+### Connecting your league
+**Sleeper** has a public API, so all it needs is your league ID: the number in
+`sleeper.com/leagues/<LEAGUE_ID>/...`. Set it in `.env` locally (or as a Railway variable):
+
+```
+LEAGUE_PLATFORM=sleeper
+LEAGUE_ID=<your league id>
+```
+
+`GET /league` lists any rostered players the app couldn't match to nflverse. It also returns
+`notes` if your league's scoring differs from the full-PPR scoring the model projects
+(for example half-PPR).
+
+**ESPN** works too: set `LEAGUE_PLATFORM=espn`, `LEAGUE_ID`, and for private leagues the
+`ESPN_S2` and `ESPN_SWID` cookies. To get them, open DevTools on fantasy.espn.com, go to
+Application, then Cookies, and copy `espn_s2` and `SWID` (keep SWID's curly braces). They are
+login credentials, so keep them out of git.
+
+## Deploy
+
+**API, database and weekly job on Railway:**
+1. Create a project with a PostgreSQL database.
+2. Add a service from this repo. It builds from the `Dockerfile` and runs migrations on start.
+3. Set `DATABASE_URL` (reference the Postgres service), `LEAGUE_PLATFORM`, `LEAGUE_ID`
+   (plus `ESPN_S2`/`ESPN_SWID` for private ESPN leagues), and `FRONTEND_ORIGINS=https://<your-frontend-domain>`.
+4. Load the data once. One way is to point your local `.env`'s `DATABASE_URL` at Railway's
+   public database URL, then run `alembic upgrade head`, `python scripts/ingest.py` and
+   `python scripts/predict.py`. Switch `.env` back afterwards.
+5. Add a second service from the same repo with start command `python scripts/refresh.py`
+   and cron schedule `0 12 * * 2` (Tuesdays, after Monday Night Football).
+
+**Frontend on Vercel:** import the repo, set the root directory to `frontend` and
+`VITE_API_URL=https://<your-api>.up.railway.app`. `vercel.json` handles client-side routes.
+
+## Screenshots
+
+| Player detail | Start / sit |
+|---|---|
+| ![Player](docs/screenshots/player.png) | ![Start/sit](docs/screenshots/startsit.png) |
+
+![Playoff odds](docs/screenshots/playoffs.png)
+
+_Screenshots use demo mode: a fake 8-team league built from real players and projections._
