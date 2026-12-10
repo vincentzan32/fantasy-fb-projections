@@ -72,19 +72,49 @@ def choose_lineup(player_ids: list[str], week_proj: pd.DataFrame, slots: dict) -
 
     Fixed slots (QB, RB, ...) are filled before flex slots so a flex never steals a player
     a dedicated slot needed. Decisions use projections only, never sampled outcomes, as a
-    real manager would.
+    real manager would. Players without a projection that week (bye, out) are never started.
     """
-    avail = week_proj.reindex([p for p in player_ids if p in week_proj.index])
-    avail = avail.sort_values("mean", ascending=False)
+    if week_proj.empty or not player_ids:
+        return []
+    ids = list(dict.fromkeys(player_ids))  # a player listed twice can't start twice
+    idx = week_proj.index.get_indexer(ids)
+    pos = week_proj["position"].to_numpy()
+    mean = week_proj["mean"].to_numpy(dtype=float)
+    return _fill_slots([(mean[i], pos[i], ids[k]) for k, i in enumerate(idx) if i >= 0],
+                       slots)
+
+
+def week_lookup(week_proj: pd.DataFrame) -> dict[str, tuple[str, float]]:
+    """{player_id: (position, mean)} for one week, for lineup_from_lookup."""
+    return dict(zip(week_proj.index, zip(week_proj["position"].astype(str),
+                                         week_proj["mean"].astype(float), strict=True),
+                    strict=True))
+
+
+def lineup_from_lookup(player_ids: list[str], lookup: dict, slots: dict) -> list[str]:
+    """choose_lineup over a precomputed week_lookup: same rules, microseconds per call
+    (the advisor scores thousands of candidate rosters)."""
+    ids = list(dict.fromkeys(player_ids))
+    return _fill_slots([(lookup[p][1], lookup[p][0], p) for p in ids if p in lookup], slots)
+
+
+def _fill_slots(cands: list[tuple[float, str, str]], slots: dict) -> list[str]:
+    """Greedy slot filling. cands: (mean, position, player_id) in roster order; ties on
+    mean go to roster order. Plain Python: pandas filtering cost ~20 ms a call."""
+    avail = sorted(((-m, k, pid, pos) for k, (m, pos, pid) in enumerate(cands)
+                    if not np.isnan(m)))
     starters: list[str] = []
+    taken: set[str] = set()
     order = sorted((s for s in slots if s in SLOT_ELIGIBILITY),
                    key=lambda s: len(SLOT_ELIGIBILITY[s]))  # most restrictive first
     for slot in order:
         elig = SLOT_ELIGIBILITY[slot]
         for _ in range(slots[slot]):
-            pick = avail[avail["position"].isin(elig) & ~avail.index.isin(starters)]
-            if not pick.empty:
-                starters.append(pick.index[0])
+            for _, _, pid, p in avail:
+                if p in elig and pid not in taken:
+                    starters.append(pid)
+                    taken.add(pid)
+                    break
     return starters
 
 
@@ -114,7 +144,6 @@ def playoff_odds(league: League, book: Book, n_sims: int = DEFAULT_SIMS, seed: i
                  ) -> pd.DataFrame:
     """Simulate the rest of the season: regular season -> seeds -> playoff bracket."""
     rosters = rosters or {t.team_id: t.player_ids for t in league.teams}
-    weeks = league.remaining_weeks
     sim_weeks = league.sim_weeks
     rng = np.random.default_rng(seed)
     if draws is None:
@@ -122,9 +151,22 @@ def playoff_odds(league: League, book: Book, n_sims: int = DEFAULT_SIMS, seed: i
                              rng)
     scores = team_scores(rosters, book, draws, sim_weeks, league.slots,
                          league.unavailable_now)
+    return season_odds(league, scores)
+
+
+def season_odds(league: League, scores: dict[str, np.ndarray]) -> pd.DataFrame:
+    """Play out the season from simulated team scores: standings -> seeds -> bracket.
+
+    `scores[team_id]` has shape (len(league.sim_weeks), n_sims). Split from playoff_odds so
+    callers comparing many roster scenarios (the advisor) can re-score only the teams a
+    move changes and reuse every other team's scores.
+    """
+    weeks = league.remaining_weeks
+    sim_weeks = league.sim_weeks
+    n_sims = next(iter(scores.values())).shape[1]
     n_reg = len(weeks)
 
-    team_ids = sorted(rosters)
+    team_ids = sorted(scores)
     ix = {t: i for i, t in enumerate(team_ids)}
     n_t = len(team_ids)
     wins = np.array([[league.team(t).wins + 0.5 * league.team(t).ties] for t in team_ids],
@@ -242,29 +284,59 @@ def _rank(wins: np.ndarray, pf: np.ndarray, h2h: np.ndarray, tiebreaker: str) ->
 
 
 # --------------------------------------------------------------------------- trades
-def evaluate_trade(league: League, book: Book, team_a: str, team_b: str,
-                   a_gives: list[str], b_gives: list[str], n_sims: int = DEFAULT_SIMS,
-                   seed: int = 0) -> dict:
-    """Rest-of-season points and playoff odds for both teams, before vs after a trade.
+def apply_moves(rosters: dict[str, list[str]], transfers=(), adds: dict | None = None,
+                drops: dict | None = None) -> dict[str, list[str]]:
+    """New rosters after a set of moves. Raises ValueError for an impossible move.
+
+    transfers: (player_id, from_team, to_team) triples: any number of teams, so 2-team and
+        3-way trades are the same thing.
+    adds / drops: {team_id: [player_ids]} for free-agent pickups and releases.
+    """
+    after = {t: list(r) for t, r in rosters.items()}
+    moved: set[str] = set()
+    for pid, src, dst in transfers:
+        if src == dst:
+            raise ValueError(f"{pid}: a team can't trade with itself")
+        if pid in moved:
+            raise ValueError(f"{pid} is traded twice")
+        if pid not in rosters.get(src, []):
+            raise ValueError(f"{pid} is not on team {src}")
+        if dst not in rosters:
+            raise ValueError(f"unknown team {dst}")
+        moved.add(pid)
+    for pid, src, dst in transfers:
+        after[src].remove(pid)
+        after[dst].append(pid)
+    for t, pids in (drops or {}).items():
+        for pid in pids:
+            if pid not in after[t]:
+                raise ValueError(f"{pid} is not on team {t} to drop")
+            after[t].remove(pid)
+    rostered = {p for r in after.values() for p in r}
+    for t, pids in (adds or {}).items():
+        for pid in pids:
+            if pid in rostered:
+                raise ValueError(f"{pid} is already on a roster")
+            after[t].append(pid)
+            rostered.add(pid)
+    return after
+
+
+def evaluate_moves(league: League, book: Book, transfers=(), adds: dict | None = None,
+                   drops: dict | None = None, n_sims: int = DEFAULT_SIMS, seed: int = 0,
+                   ) -> dict:
+    """Points and playoff/title odds for every team a set of moves touches, before vs after.
 
     Both scenarios reuse the same player draws (common random numbers), so the difference
     reflects the roster change rather than simulation noise.
     """
     before = {t.team_id: list(t.player_ids) for t in league.teams}
-    for pid in a_gives:
-        if pid not in before[team_a]:
-            raise ValueError(f"{pid} is not on team {team_a}")
-    for pid in b_gives:
-        if pid not in before[team_b]:
-            raise ValueError(f"{pid} is not on team {team_b}")
-    after = {k: list(v) for k, v in before.items()}
-    after[team_a] = [p for p in after[team_a] if p not in a_gives] + list(b_gives)
-    after[team_b] = [p for p in after[team_b] if p not in b_gives] + list(a_gives)
-
-    weeks = league.remaining_weeks
+    after = apply_moves(before, transfers, adds, drops)
+    touched = sorted({t for _, src, dst in transfers for t in (src, dst)}
+                     | set(adds or {}) | set(drops or {}))
     rng = np.random.default_rng(seed)
-    draws = draw_players(book, {p for r in after.values() for p in r}, league.sim_weeks,
-                         n_sims, rng)
+    pool = {p for r in before.values() for p in r} | {p for r in after.values() for p in r}
+    draws = draw_players(book, pool, league.sim_weeks, n_sims, rng)
     odds_before = playoff_odds(league, book, n_sims, seed, before, draws).set_index("team_id")
     odds_after = playoff_odds(league, book, n_sims, seed, after, draws).set_index("team_id")
 
@@ -280,7 +352,18 @@ def evaluate_trade(league: League, book: Book, team_a: str, team_b: str,
             "champion_prob_after": _opt(a["champion_prob"]),
         }
 
-    return {"team_a": side(team_a), "team_b": side(team_b), "weeks": weeks, "n_sims": n_sims}
+    return {"teams": {t: side(t) for t in touched}, "weeks": league.remaining_weeks,
+            "n_sims": n_sims}
+
+
+def evaluate_trade(league: League, book: Book, team_a: str, team_b: str,
+                   a_gives: list[str], b_gives: list[str], n_sims: int = DEFAULT_SIMS,
+                   seed: int = 0) -> dict:
+    """Two-team trade: rest-of-season points and playoff odds for both teams, before vs after."""
+    transfers = [(p, team_a, team_b) for p in a_gives] + [(p, team_b, team_a) for p in b_gives]
+    r = evaluate_moves(league, book, transfers, n_sims=n_sims, seed=seed)
+    return {"team_a": r["teams"][team_a], "team_b": r["teams"][team_b], "weeks": r["weeks"],
+            "n_sims": n_sims}
 
 
 def _opt(v):
