@@ -1,7 +1,7 @@
 # fantasy-fb-projections
 
 ML-powered fantasy football projections with Monte Carlo start/sit, trade, and playoff-odds
-simulation, built for an 8-team full-PPR ESPN league.
+simulation, built for an 8-team full-PPR Sleeper league (ESPN is supported too).
 
 **Live app:** _not deployed yet (see [Deploy](#deploy))_
 
@@ -48,7 +48,7 @@ flowchart LR
     PG -->|features/build.py| FEAT[Feature table<br/>no leakage]
     FEAT -->|scripts/train.py| MODEL[LightGBM<br/>mean + 7 quantiles]
     MODEL -->|scripts/predict.py| PG
-    ESPN[ESPN league API] --> API
+    SLP[Sleeper / ESPN<br/>league API] --> API
     PG --> API[FastAPI]
     API --> SIM[Monte Carlo engine]
     SIM --> API
@@ -58,7 +58,7 @@ flowchart LR
 
 ```
 src/ffproj/
-  ingest/    nflverse loaders, PPR scoring, cleaning, ESPN league loader
+  ingest/    nflverse loaders, PPR scoring, cleaning, Sleeper/ESPN league loaders
   features/  leakage-safe feature engineering
   models/    baselines, LightGBM training, evaluation, prediction
   simulate/  quantile sampling, lineups, start/sit, playoff odds, trades
@@ -80,7 +80,8 @@ frontend/    React + TypeScript + Tailwind, hand-built SVG charts
   stat corrections. Chunks are sized to stay under Postgres's 65,535 bind-parameter limit.
 - **ID mapping:** snap counts come from Pro Football Reference and use PFR IDs, while
   everything else uses GSIS IDs. They're joined via the nflverse player directory, with a
-  99.9% match rate. ESPN players map through `espn_id`, with a name-plus-position fallback.
+  99.9% match rate. Sleeper players map through `sleeper_id` (99% of projected players have
+  one), and ESPN players through `espn_id` with a name-plus-position fallback.
 
 ### Features: no leakage by construction
 For each player, rolling stats are computed *including* each game. They're attached to the
@@ -146,7 +147,7 @@ Requirements: Python 3.11+, Docker, and Node 20+.
 ```bash
 python -m venv .venv && .venv/Scripts/activate   # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env                               # LEAGUE_PLATFORM=demo works without ESPN
+cp .env.example .env                               # LEAGUE_PLATFORM=demo works with no league
 docker compose up -d                               # Postgres on localhost:5433
 
 alembic upgrade head
@@ -161,31 +162,31 @@ cd frontend && npm install && npm run dev        # app on :5173
 
 Tests: `pytest` (database tests skip if Postgres isn't running). Lint: `ruff check .`
 
-### Connecting your ESPN league
-Set these in `.env` locally (or as Railway variables):
+### Connecting your league
+**Sleeper** has a public API, so all it needs is your league ID: the number in
+`sleeper.com/leagues/<LEAGUE_ID>/...`. Set it in `.env` locally (or as a Railway variable):
 
 ```
-LEAGUE_PLATFORM=espn
-LEAGUE_ID=<the leagueId number in your league's URL>
-ESPN_S2=<cookie>
-ESPN_SWID=<cookie, including the curly braces>
+LEAGUE_PLATFORM=sleeper
+LEAGUE_ID=<your league id>
 ```
 
-Private leagues need two cookies from a browser that's logged in to ESPN Fantasy:
-1. Open DevTools, then Application (Chrome) or Storage (Firefox), then Cookies, then
-   `https://fantasy.espn.com`.
-2. Copy `espn_s2` and `SWID`.
+`GET /league` lists any rostered players the app couldn't match to nflverse. It also returns
+`notes` if your league's scoring differs from the full-PPR scoring the model projects
+(for example half-PPR).
 
-They are login credentials, so keep them out of git (`.env` is gitignored). `GET /league`
-lists any rostered players the app couldn't match to nflverse.
+**ESPN** works too: set `LEAGUE_PLATFORM=espn`, `LEAGUE_ID`, and for private leagues the
+`ESPN_S2` and `ESPN_SWID` cookies. To get them, open DevTools on fantasy.espn.com, go to
+Application, then Cookies, and copy `espn_s2` and `SWID` (keep SWID's curly braces). They are
+login credentials, so keep them out of git.
 
 ## Deploy
 
 **API, database and weekly job on Railway:**
 1. Create a project with a PostgreSQL database.
 2. Add a service from this repo. It builds from the `Dockerfile` and runs migrations on start.
-3. Set `DATABASE_URL` (reference the Postgres service), `LEAGUE_PLATFORM`, `LEAGUE_ID`,
-   `ESPN_S2`, `ESPN_SWID`, and `FRONTEND_ORIGINS=https://<your-frontend-domain>`.
+3. Set `DATABASE_URL` (reference the Postgres service), `LEAGUE_PLATFORM`, `LEAGUE_ID`
+   (plus `ESPN_S2`/`ESPN_SWID` for private ESPN leagues), and `FRONTEND_ORIGINS=https://<your-frontend-domain>`.
 4. Load the data once. One way is to point your local `.env`'s `DATABASE_URL` at Railway's
    public database URL, then run `alembic upgrade head`, `python scripts/ingest.py` and
    `python scripts/predict.py`. Switch `.env` back afterwards.

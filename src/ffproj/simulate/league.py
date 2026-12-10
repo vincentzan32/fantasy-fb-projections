@@ -48,6 +48,7 @@ class League:
     tiebreaker: str = "points_for"  # "points_for" or "head_to_head"
     # Players ruled out (OUT / IR) for the current week only; later weeks assume they play.
     unavailable_now: set = field(default_factory=set)
+    notes: list = field(default_factory=list)  # warnings, e.g. non-standard scoring
 
     def team(self, team_id: str) -> Team:
         return next(t for t in self.teams if t.team_id == team_id)
