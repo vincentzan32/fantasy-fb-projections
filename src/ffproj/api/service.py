@@ -14,7 +14,12 @@ from ffproj.advisor import chat, llm
 from ffproj.advisor.context import AdvisorContext, build_context
 from ffproj.advisor.report import advise
 from ffproj.config import get_settings
-from ffproj.ingest.league import demo_league, fetch_league
+from ffproj.ingest.league import (
+    default_league_key,
+    demo_league,
+    fetch_league,
+    parse_league_key,
+)
 from ffproj.ingest.sleeper_players import load_directory
 from ffproj.models.predict import load_book
 from ffproj.simulate.engine import QCOLS
@@ -153,13 +158,22 @@ class Service:
                  "team": r["team"]} for pid, r in hits.iterrows()]
 
     # ------------------------------------------------------------------ league
-    def league(self):
+    def league(self, key: str | None = None):
+        """(league, unmatched players) for a league key ("sleeper:<id>", "espn:<id>",
+        "demo"); no key means the site's own league. Raises RuntimeError when no key is given
+        and none is configured, and ingest.league.LeagueError when a league can't load."""
+        key = key or default_league_key()
+        if not key:
+            raise RuntimeError("No league configured: set LEAGUE_ID (see .env.example) or "
+                               "connect a league.")
         season, book = self.book()
-        if get_settings().league_platform == "demo":
+        if parse_league_key(key)[0] == "demo":
             if not book:
                 raise RuntimeError("no projections stored yet")
-            return demo_league(book, season), []
-        return fetch_league(self.players(), season=season)
+            lg = demo_league(book, season)
+            lg.key = "demo"
+            return lg, []
+        return fetch_league(self.players(), season=season, key=key)
 
     # ------------------------------------------------------------------ advisor
     def directory(self) -> pd.DataFrame | None:
@@ -187,34 +201,37 @@ class Service:
 
     @staticmethod
     def default_team(league) -> str:
-        """MY_TEAM matched on team name or manager name (case-insensitive), else the first
-        team."""
-        want = get_settings().my_team.strip().lower()
+        """In the site's own league, MY_TEAM matched on team name or manager name
+        (case-insensitive); otherwise the first team. (A connected league's UI remembers
+        which team is yours.) A league with no key was built for the site's own league."""
+        own = league.key in ("", default_league_key())
+        want = get_settings().my_team.strip().lower() if own else ""
         for t in league.teams:
             if want and want in (t.name.lower(), (t.owner or "").lower()):
                 return t.team_id
         return league.teams[0].team_id
 
-    def advisor_context(self, team_id: str, league=None) -> AdvisorContext:
+    def advisor_context(self, team_id: str, league=None,
+                        league_key: str | None = None) -> AdvisorContext:
         season, book = self.book()
         if not book:
             raise NoProjections("no projections stored yet: run scripts/predict.py")
-        league = league or self.league()[0]
+        league = league or self.league(league_key)[0]
         if team_id not in {t.team_id for t in league.teams}:
             raise UnknownTeam(f"no team {team_id!r} in the league")
         return build_context(league, team_id, book, self.players(), self.directory(),
                              self.form(season), season=season,
                              n_sims=get_settings().advisor_sims, seed=0)
 
-    def advice(self, team_id: str) -> dict:
+    def advice(self, team_id: str, league_key: str | None = None) -> dict:
         """advise() for a team, cached until projections or the league's rosters change.
 
         The key combines the projection batch with a fingerprint of rosters, lineups,
         records and the current week, so a waiver pickup on the platform shows up on the
         next league refresh, while repeat visits are instant.
         """
-        league, _ = self.league()
-        key = (self._book_key_now(), team_id, _league_fingerprint(league))
+        league, _ = self.league(league_key)
+        key = (self._book_key_now(), league.key, team_id, _league_fingerprint(league))
         with self._advice_lock:  # one computation at a time; the second caller hits cache
             if key not in self._advice:
                 t0 = time.time()
@@ -237,9 +254,11 @@ class Service:
             self._provider = (key, llm.get_provider(st))
         return self._provider[1]
 
-    def chat(self, team_id: str, message: str, history: list[dict]) -> dict:
+    def chat(self, team_id: str, message: str, history: list[dict],
+             league_key: str | None = None) -> dict:
         provider = self.chat_provider()  # fails fast before any advisor work
-        return chat.answer(provider, chat.AdvisorTools(self, team_id), message, history)
+        tools = chat.AdvisorTools(self, team_id, league_key)
+        return chat.answer(provider, tools, message, history)
 
     def _book_key_now(self):
         self.book()
