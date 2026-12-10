@@ -12,7 +12,8 @@ from ffproj.ingest.league import demo_league, fetch_league
 from ffproj.models.predict import load_book
 from ffproj.simulate.engine import QCOLS
 
-POSITION_TOKENS = {"qb", "rb", "wr", "te"}
+POSITION_TOKENS = {"qb", "rb", "wr", "te", "k", "def"}
+POSITION_ALIASES = {"dst": "def", "pk": "k"}
 
 
 def _norm(text: str) -> str:
@@ -98,7 +99,7 @@ class Service:
         Case and punctuation are ignored, and every word typed must appear somewhere in the
         name: "jamarr", "marr cha", "amonra" and "st brown" all work. Initials work too
         ("jsn", "cmc"). A word equal to a team ("det") also matches that team's players; a
-        position ("wr") only filters by position. With `week`, only players with a
+        position ("wr", "k", "def"/"dst") only filters by position. With `week`, only players with a
         projection that week are returned (e.g. no one on a bye).
         """
         season, book = self.book()
@@ -117,6 +118,7 @@ class Service:
         positions = pool["position"].fillna("").str.lower()
         mask = pd.Series(True, index=pool.index)
         for tok in tokens:
+            tok = POSITION_ALIASES.get(tok, tok)
             if tok in POSITION_TOKENS:
                 mask &= positions == tok
             else:

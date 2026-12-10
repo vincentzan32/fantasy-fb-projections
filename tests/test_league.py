@@ -6,22 +6,24 @@ import pytest
 from ffproj.ingest.league import _norm_name, league_from_espn
 
 PLAYERS = pd.DataFrame({
-    "gsis_id": ["g-qb", "g-wr", "g-rb"],
-    "name": ["Josh Allen", "Amon-Ra St. Brown", "Bijan Robinson"],
-    "position": ["QB", "WR", "RB"],
-    "espn_id": ["3918298", None, "4430807"],
+    "gsis_id": ["g-qb", "g-wr", "g-rb", "g-k", "DET"],
+    "name": ["Josh Allen", "Amon-Ra St. Brown", "Bijan Robinson", "Justin Tucker",
+             "Detroit Lions D/ST"],
+    "position": ["QB", "WR", "RB", "K", "DEF"],
+    "espn_id": ["3918298", None, "4430807", None, None],
 })
 
 
-def _player(pid, name, pos, injury="ACTIVE"):
-    return NS(playerId=pid, name=name, position=pos, injuryStatus=injury)
+def _player(pid, name, pos, injury="ACTIVE", pro_team=None):
+    return NS(playerId=pid, name=name, position=pos, injuryStatus=injury, proTeam=pro_team)
 
 
 def _espn():
     t1 = NS(team_id=1, team_name="Alpha", wins=8, losses=5, ties=0, points_for=1500.5,
             roster=[_player(3918298, "Josh Allen", "QB"),
                     _player(999, "Amon-Ra St. Brown", "WR"),        # matched by name
-                    _player(1, "Justin Tucker", "K"),               # K: skipped
+                    _player(1, "Justin Tucker", "K"),               # K: matched by name
+                    _player(-16, "Commanders D/ST", "D/ST", pro_team="WSH"),  # -> "WAS"
                     _player(5, "Mystery Rookie", "RB")])            # unmatched
     t2 = NS(team_id=2, team_name="Bravo", wins=5, losses=8, ties=0, points_for=1300.0,
             roster=[_player(4430807, "Bijan Robinson", "RB", injury="OUT")])
@@ -38,7 +40,7 @@ def _espn():
 def test_league_conversion():
     league, unmatched = league_from_espn(_espn(), PLAYERS, 2026)
     a = league.team("1")
-    assert a.player_ids == ["g-qb", "g-wr"]
+    assert a.player_ids == ["g-qb", "g-wr", "g-k", "WAS"]
     assert a.wins == 8 and a.points_for == 1500.5
     assert unmatched == [{"team": "Alpha", "name": "Mystery Rookie", "position": "RB"}]
     assert league.unavailable_now == {"g-rb"}
@@ -69,12 +71,12 @@ def test_demo_league_is_valid_and_deterministic():
     from tests.test_simulate import _proj
 
     rows = [_proj(20 - i * 0.1, pos=pos).rename(f"{pos}{i}")
-            for pos in ("QB", "RB", "WR", "TE") for i in range(60)]
+            for pos in ("QB", "RB", "WR", "TE", "K", "DEF") for i in range(60)]
     book = {w: pd.DataFrame(rows) for w in (14, 15, 16)}
     a, b = demo_league(book, 2026), demo_league(book, 2026)
     assert len(a.teams) == 8
-    assert all(len(t.player_ids) == 14 for t in a.teams)
-    assert len({p for t in a.teams for p in t.player_ids}) == 8 * 14  # nobody drafted twice
+    assert all(len(t.player_ids) == 16 for t in a.teams)
+    assert len({p for t in a.teams for p in t.player_ids}) == 8 * 16  # nobody drafted twice
     assert [t.wins for t in a.teams] == [t.wins for t in b.teams]
     assert all(t.wins + t.losses == 13 for t in a.teams)
     odds = playoff_odds(a, book, n_sims=500, seed=0)
@@ -84,7 +86,7 @@ def test_demo_league_is_valid_and_deterministic():
 def test_sleeper_conversion():
     from ffproj.ingest.league import league_from_sleeper
 
-    players = PLAYERS.assign(sleeper_id=["4984", "7547", "9509"])
+    players = PLAYERS.assign(sleeper_id=["4984", "7547", "9509", "17", "DET"])
     league = {"name": "Sleeper Test", "season": "2026",
               "settings": {"playoff_week_start": 15, "playoff_teams": 4},
               "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "SUPER_FLEX",
@@ -105,12 +107,23 @@ def test_sleeper_conversion():
 
     a, b = lg.team("1"), lg.team("2")
     assert (a.name, b.name) == ("Alpha", "bob")  # team name, else display name
-    assert a.player_ids == ["g-qb", "g-wr"] and a.points_for == 1500.25
+    assert a.player_ids == ["g-qb", "g-wr", "DET"] and a.points_for == 1500.25
     assert lg.unavailable_now == {"g-wr"}        # in an IR slot
-    assert unmatched == [{"team": "Alpha", "sleeper_id": "1234"}]  # "DET" defense ignored
+    assert unmatched == [{"team": "Alpha", "sleeper_id": "1234"}]  # "DET" matched as a DEF
     assert [(m.week, m.team_a, m.team_b) for m in lg.schedule] == [(14, "1", "2")]
     assert lg.slots == {"QB": 1, "RB": 2, "WR": 2, "TE": 1, "FLEX": 1, "SUPER_FLEX": 1,
                         "K": 1, "DEF": 1}
     assert lg.regular_season_weeks == 14 and lg.remaining_weeks == [14]
     # pass_int=-1 matches the configured league scoring, so only the half-PPR is flagged
     assert lg.notes == ["League scores rec=0.5 but projections assume 1.0"]
+
+
+def test_demo_league_without_kickers_still_terminates():
+    """A book with no K/DEF rows (older model) must not hang the draft."""
+    from ffproj.ingest.league import demo_league
+    from tests.test_simulate import _proj
+
+    rows = [_proj(20 - i * 0.1, pos=pos).rename(f"{pos}{i}")
+            for pos in ("QB", "RB", "WR", "TE") for i in range(60)]
+    league = demo_league({14: pd.DataFrame(rows)}, 2026)
+    assert all(len(t.player_ids) == 14 for t in league.teams)
