@@ -83,6 +83,9 @@ async function main() {
     { file: 'startsit.png', url: `/start-sit?a=${pair[0].player_id}&b=${pair[1].player_id}`, h: 800, wait: 'text=Wins the matchup in' },
     { file: 'playoffs.png', url: '/playoffs', h: 900, wait: 'table tbody tr' },
     { file: 'advisor.png', url: `/advisor?team=${contender.team_id}`, h: 1300, wait: '[data-testid=advisor-report]' },
+    // The league dialog from the header button, cropped to the dialog.
+    { file: 'connect.png', url: '/', h: 900, wait: '[data-testid=owner-tag]',
+      act: (page) => page.getByTestId('league-switcher').click(), clip: '[role=dialog]' },
   ]
   const browser = await chromium.launch({ channel: process.env.E2E_CHANNEL ?? 'msedge' })
   try {
@@ -90,8 +93,10 @@ async function main() {
       const page = await browser.newPage({ viewport: { width: 1280, height: s.h }, colorScheme: 'light' })
       await page.goto(`http://localhost:${WEB}${s.url}`)
       await page.locator(s.wait).first().waitFor({ timeout: 120_000 })
+      if (s.act) await s.act(page)
       await page.waitForTimeout(800) // let transitions settle
-      await page.screenshot({ path: path.join(outDir, s.file) })
+      const target = s.clip ? page.locator(s.clip) : page
+      await target.screenshot({ path: path.join(outDir, s.file) })
       await page.close()
       console.log('saved', s.file)
     }
