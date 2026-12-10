@@ -263,3 +263,38 @@ def test_which_leagues_count_as_cached(monkeypatch):
     assert svc.league_cached(" Sleeper:42 ")       # keys are compared normalized
     league_mod._cache[("sleeper:42", 2026)] = (time.time() - league_mod.CACHE_TTL - 1, None)
     assert not svc.league_cached("sleeper:42")     # expired: the next load fetches again
+
+
+# ------------------------------------------------------- shared (Postgres) limits, db tests
+@pytest.mark.db
+def test_shared_limit_holds_across_instances_and_refusals_are_free(db_engine):
+    from sqlalchemy import text
+
+    from ffproj.api.ratelimit import SHARED_LIMITS, shared_take
+    per_client = SHARED_LIMITS["chat"][0]
+    now = 1_000_000.0
+    for _ in range(int(per_client.capacity)):
+        shared_take(db_engine, "chat", "1.2.3.4", now=now)
+    with pytest.raises(RateLimited) as e:
+        shared_take(db_engine, "chat", "1.2.3.4", now=now)
+    assert not e.value.overall
+    assert 0 < e.value.wait <= per_client.per_seconds
+    # The refused request rolled back: both counters still read exactly the capacity.
+    with db_engine.connect() as conn:
+        counts = dict(conn.execute(text("select key, count from rate_counts")).all())
+    assert counts == {"chat:1.2.3.4": per_client.capacity, "chat:*": per_client.capacity}
+    # Another address still gets through; the next window starts fresh.
+    shared_take(db_engine, "chat", "5.6.7.8", now=now)
+    shared_take(db_engine, "chat", "1.2.3.4", now=now + per_client.per_seconds)
+
+
+@pytest.mark.db
+def test_shared_overall_cap_stops_everyone(db_engine, monkeypatch):
+    from ffproj.api import ratelimit
+    monkeypatch.setitem(ratelimit.SHARED_LIMITS, "compute",
+                        (ratelimit.Limit(100, 600), ratelimit.Limit(10, 86_400)))
+    ratelimit.shared_take(db_engine, "compute", "a", cost=6, now=0)
+    with pytest.raises(RateLimited) as e:
+        ratelimit.shared_take(db_engine, "compute", "b", cost=6, now=1)
+    assert e.value.overall
+    ratelimit.shared_take(db_engine, "compute", "b", cost=4, now=2)  # exactly fills it

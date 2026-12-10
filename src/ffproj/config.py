@@ -1,5 +1,6 @@
 """Central configuration: environment settings plus league scoring rules."""
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -7,7 +8,8 @@ from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = PROJECT_ROOT / "data"
+# Local cache. FFPROJ_DATA_DIR moves it, e.g. to /tmp on Vercel, where only /tmp is writable.
+DATA_DIR = Path(os.environ.get("FFPROJ_DATA_DIR") or PROJECT_ROOT / "data")
 RAW_DIR = DATA_DIR / "raw"
 ARTIFACTS_DIR = DATA_DIR / "artifacts"
 REPORTS_DIR = PROJECT_ROOT / "reports"
@@ -115,6 +117,9 @@ class Settings(BaseSettings):
     # address. Set it only behind a proxy that overwrites the header.
     rate_limits: bool = True
     client_ip_header: str = ""
+    # Also count compute and chat in Postgres, so the limits hold across server instances
+    # (needed on serverless hosts like Vercel, where each instance has its own memory).
+    shared_rate_limits: bool = False
 
     scoring: ScoringRules = LEAGUE_SCORING
 

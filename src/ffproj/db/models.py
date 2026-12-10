@@ -4,6 +4,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Column,
     Date,
     DateTime,
@@ -132,3 +133,14 @@ class Projection(Base):
     mean: Mapped[float] = mapped_column(Float)
     quantiles: Mapped[dict] = mapped_column(JSON)  # {"0.1": x, "0.5": y, "0.9": z, ...}
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class RateCount(Base):
+    """Units of work counted per key per fixed time window: the rate limits shared by every
+    server instance (api/ratelimit.py). Key: "<kind>:<client ip>" or "<kind>:*"."""
+
+    __tablename__ = "rate_counts"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    window_start: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # unix seconds
+    count: Mapped[float] = mapped_column(Float, nullable=False)
