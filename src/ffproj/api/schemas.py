@@ -165,6 +165,8 @@ class Owners(BaseModel):
     """Who rosters whom, for labelling players across the app."""
     league: str
     key: str
+    platform: str                 # sleeper | espn | demo
+    scoring_format: str           # ppr | half | std
     my_team_id: str | None        # the team MY_TEAM names (first team if unset)
     teams: list[OwnerTeam]
     owners: dict[str, str]        # player_id -> team_id (free agents are absent)
@@ -177,6 +179,7 @@ class Meta(BaseModel):
     projections_updated: str | None
     league_configured: bool
     default_league: str | None = None   # the site's own league key, if one is configured
+    scoring_formats: list[str] = []     # formats with stored projections (ppr, half, std)
 
 
 # --------------------------------------------------------------------------- advisor
@@ -371,6 +374,7 @@ class AdvisorReport(BaseModel):
     trades: TradeAdvice
     notes: list[str]
     projection_version: str | None = None
+    scoring_format: str | None = None  # which projections (ppr | half | std) it used
     generated_at: str | None = None
     seconds: float | None = None       # time it took to compute (before caching)
 

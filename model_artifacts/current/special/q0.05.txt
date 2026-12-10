@@ -5,7 +5,7 @@ num_tree_per_iteration=1
 label_index=0
 max_feature_idx=22
 objective=quantile
-feature_names=roll3_fantasy_points_ppr roll5_fantasy_points_ppr std_fantasy_points_ppr roll8_fp_std roll5_fp_max def_roll5_pts_allowed def_std_pts_allowed prev_season_ppg prev_season_games games_season games_career weeks_since_last_game is_home team_spread total_line implied_team_total opp_implied_total rest_days opp_rest_days div_game is_dome week position
+feature_names=roll3_fantasy_points roll5_fantasy_points std_fantasy_points roll8_fp_std roll5_fp_max def_roll5_pts_allowed def_std_pts_allowed prev_season_ppg prev_season_games games_season games_career weeks_since_last_game is_home team_spread total_line implied_team_total opp_implied_total rest_days opp_rest_days div_game is_dome week position
 feature_infos=[-3:26] [-3:26] [-4:40] [0:14.342743312012724] [-3:40] [-3:26] [-4:40] [-1:15.25] [1:17] [0:16] [0:145] [1:13] [0:1] [-22:22] [28.5:63.5] [9.75:36.25] [9.75:36.25] [4:17] [4:17] [0:1] [0:1] [1:18] -1:1:0
 tree_sizes=2795 2936 2935 2959 2942 2961 2936 2936 2949 2963 2958 2945 2953 2938 2946 2946 2938 2965 2928 2950 2937 2944 2955 2962 2952 2967 2965 2950 2956 2934 2959 2954 2949 2943 2940 2942 2948 2963 2945 2941 2962 2959 2974 2962 2973 2980 2984 2963 2960 2982
 
@@ -1035,7 +1035,7 @@ end of trees
 
 feature_importances:
 prev_season_ppg=149
-std_fantasy_points_ppr=146
+std_fantasy_points=146
 def_std_pts_allowed=128
 def_roll5_pts_allowed=125
 roll8_fp_std=117
@@ -1043,9 +1043,9 @@ games_career=106
 total_line=86
 opp_implied_total=86
 implied_team_total=85
-roll5_fantasy_points_ppr=70
+roll5_fantasy_points=70
 team_spread=69
-roll3_fantasy_points_ppr=64
+roll3_fantasy_points=64
 week=55
 games_season=49
 position=45

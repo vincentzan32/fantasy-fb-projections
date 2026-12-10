@@ -17,7 +17,7 @@ def rmse(y, p) -> float:
     return float(np.sqrt(np.mean((np.asarray(y) - np.asarray(p)) ** 2)))
 
 
-def weekly_spearman(df: pd.DataFrame, pred_col: str, y_col: str = "fantasy_points_ppr",
+def weekly_spearman(df: pd.DataFrame, pred_col: str, y_col: str = "fantasy_points",
                     min_group: int = 5) -> float:
     """Mean Spearman rank correlation within each (season, week, position) group.
 
@@ -51,7 +51,7 @@ def coverage(y, lo, hi) -> float:
 
 
 def metrics_table(df: pd.DataFrame, pred_cols: dict[str, str],
-                  y_col: str = "fantasy_points_ppr") -> pd.DataFrame:
+                  y_col: str = "fantasy_points") -> pd.DataFrame:
     """MAE / RMSE / weekly Spearman for each predictor, overall and by position."""
     rows = []
     groups = [("ALL", df)] + [(pos, g) for pos, g in df.groupby("position", observed=True)]

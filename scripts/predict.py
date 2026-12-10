@@ -16,11 +16,14 @@ def main() -> None:
     parser.add_argument("--season", type=int)
     parser.add_argument("--weeks", type=int, nargs="+")
     args = parser.parse_args()
-    book = run(get_engine(), args.season, args.weeks)
-    print({w: len(b) for w, b in book.items()}, "projections per week")
+    books = run(get_engine(), args.season, args.weeks)
+    for fmt, b in books.items():
+        print(f"{fmt}:", {w: len(x) for w, x in b.items()}, "projections per week")
+    fmt = "ppr" if "ppr" in books else next(iter(books))
+    book = books[fmt]
     week = min(book)
     proj = book[week].reset_index()
-    print(f"\nTop projections, week {week}")
+    print(f"\nTop projections ({fmt}), week {week}")
     for pos in ["QB", "RB", "WR", "TE", "K", "DEF"]:
         top = proj[proj.position == pos].nlargest(5, "mean")
         print(f"\n{pos}")

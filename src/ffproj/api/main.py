@@ -43,6 +43,9 @@ def _not_found(e: Exception):
 
 # ?league=sleeper:<id> | espn:<id> | demo on every league endpoint; omitted = the site's own.
 LEAGUE_Q = Query(None, alias="league", max_length=40, description=schemas.LEAGUE_KEY_DOC)
+# ?scoring=ppr | half | std on player endpoints (a league's own endpoints use its format).
+SCORING_Q = Query(None, pattern="^(ppr|half|std)$",
+                  description="Scoring format: ppr, half or std (default ppr)")
 
 
 def _league_or_503(svc: Service, key: str | None = None):
@@ -69,22 +72,23 @@ def meta(svc: Service = Depends(get_service)):
     return {"season": season or 0, "next_week": min(weeks) if weeks else 0,
             "model_version": version, "projections_updated": updated,
             "league_configured": default_league_key() is not None,
-            "default_league": default_league_key()}
+            "default_league": default_league_key(), "scoring_formats": svc.scoring_formats()}
 
 
 @app.get("/players/search", response_model=list[schemas.PlayerHit])
 def search_players(q: str = Query(min_length=2), week: int | None = None,
-                   svc: Service = Depends(get_service)):
+                   scoring: str | None = SCORING_Q, svc: Service = Depends(get_service)):
     """Search by any part of a name (case/punctuation-insensitive). `week` limits results to
     players with a projection that week."""
-    return svc.search(q, week=week)
+    return svc.search(q, week=week, scoring=scoring)
 
 
 @app.get("/projections", response_model=list[schemas.Projection])
 def projections(week: int | None = None, position: str | None = None,
-                limit: int = Query(100, le=500), svc: Service = Depends(get_service)):
+                limit: int = Query(100, le=500), scoring: str | None = SCORING_Q,
+                svc: Service = Depends(get_service)):
     try:
-        season, w, proj = svc.week_or_next(week)
+        season, w, proj = svc.week_or_next(week, scoring)
     except LookupError as e:
         _not_found(e)
     if position:
@@ -95,27 +99,28 @@ def projections(week: int | None = None, position: str | None = None,
 
 @app.get("/players/{player_id}/projection", response_model=schemas.PlayerDetail)
 def player_projection(player_id: str, week: int | None = None,
-                      svc: Service = Depends(get_service)):
+                      scoring: str | None = SCORING_Q, svc: Service = Depends(get_service)):
     try:
-        season, w, proj = svc.week_or_next(week)
+        season, w, proj = svc.week_or_next(week, scoring)
     except LookupError as e:
         _not_found(e)
-    _, book = svc.book()
+    _, book = svc.book(scoring)
     upcoming = [svc.to_projection(player_id, b.loc[player_id], season, wk)
                 for wk, b in sorted(book.items()) if player_id in b.index]
     current = (svc.to_projection(player_id, proj.loc[player_id], season, w)
                if player_id in proj.index else None)
     if current is None and not upcoming:
         raise HTTPException(404, f"no projections for player {player_id}")
-    return {"projection": current, "upcoming": upcoming, "recent": svc.recent_games(player_id)}
+    return {"projection": current, "upcoming": upcoming,
+            "recent": svc.recent_games(player_id, scoring=scoring)}
 
 
 @app.get("/startsit", response_model=schemas.StartSit)
 def start_sit(a: str, b: str, week: int | None = None,
               n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
-              svc: Service = Depends(get_service)):
+              scoring: str | None = SCORING_Q, svc: Service = Depends(get_service)):
     try:
-        season, w, proj = svc.week_or_next(week)
+        season, w, proj = svc.week_or_next(week, scoring)
     except LookupError as e:
         _not_found(e)
     for pid in (a, b):
@@ -131,7 +136,7 @@ def start_sit(a: str, b: str, week: int | None = None,
 @app.get("/league", response_model=schemas.LeagueInfo)
 def league_info(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
     league, unmatched = _league_or_503(svc, league_key)
-    _, book = svc.book()
+    _, book = svc.book(league.scoring_format)
     nxt = book.get(league.current_week)
     players = svc.players().set_index("gsis_id")
     teams = []
@@ -167,6 +172,7 @@ def league_owners(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_
     yours. Small and cached with the league, so any page can label players by owner."""
     league, _ = _league_or_503(svc, league_key)
     return {"league": league.name, "key": league.key or default_league_key() or "",
+            "platform": platform_of(league.key), "scoring_format": league.scoring_format,
             "my_team_id": svc.default_team(league),
             "teams": [{"team_id": t.team_id, "name": t.name, "owner": t.owner or None,
                        "owner_id": t.owner_id or None} for t in league.teams],
@@ -177,7 +183,7 @@ def league_owners(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_
 def playoff_odds(n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
                  league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
     league, _ = _league_or_503(svc, league_key)
-    _, book = svc.book()
+    _, book = svc.book(league.scoring_format)
     odds = sim.playoff_odds(league, book, n_sims=n_sims, seed=0)
     return {"league": league.name, "season": league.season,
             "weeks_remaining": league.remaining_weeks, "playoff_teams": league.playoff_teams,
@@ -189,7 +195,7 @@ def playoff_odds(n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
 @app.post("/trade/evaluate", response_model=schemas.TradeResult)
 def trade_evaluate(req: schemas.TradeRequest, svc: Service = Depends(get_service)):
     league, _ = _league_or_503(svc, req.league)
-    _, book = svc.book()
+    _, book = svc.book(league.scoring_format)
     try:
         return sim.evaluate_trade(league, book, req.team_a, req.team_b, req.a_gives,
                                   req.b_gives, n_sims=req.n_sims, seed=0)

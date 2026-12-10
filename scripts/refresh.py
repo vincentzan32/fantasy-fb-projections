@@ -32,8 +32,9 @@ def main() -> None:
     if args.retrain:
         subprocess.run([sys.executable, str(SCRIPTS / "build_features.py")], check=True)
         subprocess.run([sys.executable, str(SCRIPTS / "train.py")], check=True)
-    book = run_predictions(get_engine())
-    print("projections written:", {w: len(b) for w, b in book.items()})
+    books = run_predictions(get_engine())
+    for fmt, book in books.items():
+        print(f"projections written ({fmt}):", {w: len(b) for w, b in book.items()})
 
 
 if __name__ == "__main__":

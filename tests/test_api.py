@@ -22,10 +22,13 @@ class FakeService(Service):
             df["team"], df["opponent"] = "AAA", "BBB"
             self._b[w] = df
 
-    def projection_status(self):
+    def projection_status(self, scoring="ppr"):
         return 2026, sorted(self._b), "test-model", "2026-12-09"
 
-    def book(self):
+    def scoring_formats(self):
+        return ["ppr"]
+
+    def book(self, scoring=None):
         return 2026, self._b
 
     def players(self):
@@ -33,7 +36,7 @@ class FakeService(Service):
         return pd.DataFrame({"gsis_id": ids, "name": ids,
                              "position": [i.split("-")[1] for i in ids]})
 
-    def recent_games(self, player_id, n=8):
+    def recent_games(self, player_id, n=8, scoring=None):
         return [{"season": 2026, "week": 12, "opponent": "CCC", "points": 14.2}]
 
     def league(self, key=None):
@@ -42,7 +45,7 @@ class FakeService(Service):
     def directory(self):
         return None
 
-    def form(self, season):
+    def form(self, season, scoring=None):
         return pd.DataFrame(columns=["player_id", "season", "games", "ppg", "last_week"])
 
 
@@ -151,11 +154,12 @@ class AdvisorFakeService(Service):
         self.lg = ta.make_league(starters={"T0": current})
         self.b = ta.make_book()
 
-    def projection_status(self):
+    def projection_status(self, scoring="ppr"):
         return 2026, sorted(self.b), "test-model", "2026-12-09"
 
-    def book(self):
-        self._book_key = (2026, tuple(sorted(self.b)), "test-model", "2026-12-09")
+    def book(self, scoring=None):
+        self._book_keys[scoring or "ppr"] = (2026, tuple(sorted(self.b)), "test-model",
+                                             "2026-12-09")
         return 2026, self.b
 
     def players(self):
@@ -167,7 +171,7 @@ class AdvisorFakeService(Service):
     def directory(self):
         return ta.directory({"a_inj": "IR", ta.INJURED_FA[0]: "IR"})
 
-    def form(self, season):
+    def form(self, season, scoring=None):
         return ta.form_table()
 
 
@@ -209,8 +213,7 @@ def test_advisor_unknown_team_is_404(advisor_client):
 
 def test_advisor_without_projections_is_503(monkeypatch):
     class Empty(AdvisorFakeService):
-        def book(self):
-            self._book_key = None
+        def book(self, scoring=None):
             return None, {}
 
     app.dependency_overrides[get_service] = Empty
@@ -283,7 +286,8 @@ def test_league_param_reaches_every_league_endpoint(multi):
     assert (info["scoring_format"], info["scoring_label"]) == ("half", "half PPR")
     assert {t["owner"] for t in info["teams"]} >= {"owner2"}
     own = client.get("/league/owners", params=q).json()
-    assert own["key"] == "sleeper:42"
+    assert (own["key"], own["platform"], own["scoring_format"]) == ("sleeper:42", "sleeper",
+                                                                    "half")
     # MY_TEAM only applies to the site's own league; elsewhere the UI remembers your team.
     assert own["my_team_id"] == "T0"
     assert client.get("/advisor/teams", params=q).json()["default_team_id"] == "T0"
@@ -293,7 +297,9 @@ def test_league_param_reaches_every_league_endpoint(multi):
         "league": "sleeper:42", "team_a": "T0", "team_b": "T1", "a_gives": ["a_wr1"],
         "b_gives": ["b_wr1"], "n_sims": 500})
     assert trade.status_code == 200
-    assert client.get("/advisor/T0", params=q).status_code == 200
+    rep = client.get("/advisor/T0", params=q)
+    assert rep.status_code == 200 and rep.json()["scoring_format"] == "half"
+    assert client.get("/advisor/T0").json()["scoring_format"] == "ppr"
     assert svc.keys.count("sleeper:42") >= 7
 
 
@@ -332,7 +338,7 @@ def test_service_demo_league_by_key(monkeypatch):
     book = {w: pd.DataFrame(rows) for w in (14, 15)}
 
     class Demo(Service):
-        def book(self):
+        def book(self, scoring=None):
             return 2026, book
 
     lg, unmatched = Demo(None).league("demo")
@@ -372,3 +378,53 @@ def test_connect_sleeper(monkeypatch):
         ("sleeper:111", 8, "half"), ("sleeper:222", 12, "ppr")]
     assert client.get("/connect/sleeper/ghost").status_code == 404
     assert client.get("/connect/sleeper/bad%20name!").status_code == 400
+
+
+# ----------------------------------------------------------------- scoring formats
+class FormatService(FakeService):
+    """Half-PPR projections are 1 point lower, standard 2 lower; ?league= gives a
+    half-PPR league."""
+
+    def book(self, scoring=None):
+        off = {None: 0.0, "ppr": 0.0, "half": 1.0, "std": 2.0}[scoring]
+        return 2026, {w: df.assign(mean=df["mean"] - off) for w, df in self._b.items()}
+
+    def league(self, key=None):
+        import copy
+        lg = copy.deepcopy(self.league_obj)
+        if key:
+            lg.key, lg.scoring_format = key, "half"
+        return lg, []
+
+
+@pytest.fixture
+def fmt_client():
+    app.dependency_overrides[get_service] = FormatService
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def test_player_endpoints_take_a_scoring_format(fmt_client):
+    def top(**kw):
+        return fmt_client.get("/projections", params={"position": "WR", "limit": 1,
+                                                      **kw}).json()[0]["mean"]
+    assert top(scoring="half") == pytest.approx(top() - 1)
+    assert top(scoring="std") == pytest.approx(top(scoring="ppr") - 2)
+    d = fmt_client.get("/players/T3-WR/projection", params={"scoring": "std"}).json()
+    assert d["projection"]["mean"] == pytest.approx(top() - 2)
+    assert fmt_client.get("/startsit", params={"a": "T3-WR", "b": "T2-WR", "scoring": "half",
+                                               "n_sims": 500}).status_code == 200
+    assert fmt_client.get("/players/search", params={"q": "T3", "scoring": "half"}).json()
+    assert fmt_client.get("/projections", params={"scoring": "full"}).status_code == 422
+
+
+def test_league_endpoints_use_the_league_format(fmt_client):
+    def wr_mean(**kw):
+        info = fmt_client.get("/league", params=kw).json()
+        roster = next(t for t in info["teams"] if t["team_id"] == "T3")["roster"]
+        return info["scoring_format"], next(r["next_week_mean"] for r in roster
+                                            if r["player_id"] == "T3-WR")
+    fmt, ppr = wr_mean()
+    hfmt, half = wr_mean(league="sleeper:5")
+    assert (fmt, hfmt) == ("ppr", "half") and half == pytest.approx(ppr - 1)
+    assert fmt_client.get("/meta").json()["scoring_formats"] == ["ppr"]

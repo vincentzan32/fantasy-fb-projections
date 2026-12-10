@@ -1,8 +1,8 @@
 {
   "features": [
-    "roll3_fantasy_points_ppr",
-    "roll5_fantasy_points_ppr",
-    "std_fantasy_points_ppr",
+    "roll3_fantasy_points",
+    "roll5_fantasy_points",
+    "std_fantasy_points",
     "roll8_fp_std",
     "roll5_fp_max",
     "def_roll5_pts_allowed",
