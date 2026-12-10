@@ -1,4 +1,6 @@
-"""Backtest the model against baselines, write reports/backtest.md, and fit the production model.
+"""Backtest the models against baselines, write reports/backtest.md, and fit the production
+models: one offense model set per scoring format (full PPR, half PPR, standard) plus one
+kicker/defense model shared by all formats.
 
 Split (time-based, never random):
     train  2018-2023   fit
@@ -7,7 +9,7 @@ Split (time-based, never random):
 Production model: refit on every completed week (2018 through the current season so far)
 with the iteration counts found by early stopping.
 
-Usage: python scripts/train.py
+Needs scripts/build_features.py first. Usage: python scripts/train.py
 """
 
 import json
@@ -20,7 +22,13 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from ffproj.config import ARTIFACTS_DIR, PROJECT_ROOT, REPORTS_DIR  # noqa: E402
+from ffproj.config import (  # noqa: E402
+    ARTIFACTS_DIR,
+    FORMAT_LABELS,
+    PROJECT_ROOT,
+    REPORTS_DIR,
+    SCORING_FORMATS,
+)
 from ffproj.features.build import feature_columns, special_feature_columns  # noqa: E402
 from ffproj.models import evaluate as ev  # noqa: E402
 from ffproj.models.baselines import last3_baseline, season_avg_baseline  # noqa: E402
@@ -28,12 +36,34 @@ from ffproj.models.train import QUANTILES, calibrate, fit_model_set  # noqa: E40
 
 TRAIN_END, VALID, TEST = 2023, 2024, 2025
 PRODUCTION_DIR = PROJECT_ROOT / "model_artifacts" / "current"
-Y = "fantasy_points_ppr"
+Y = "fantasy_points"  # in each feature table's own scoring format
 
 
 def main() -> None:
-    all_rows_df = pd.read_parquet(ARTIFACTS_DIR / "features.parquet")
-    special = all_rows_df[all_rows_df["position"].isin(["K", "DEF"])].copy()
+    results = {fmt: train_offense(fmt) for fmt in SCORING_FORMATS}
+    # K/DEF scoring has no receptions, so the full-PPR table's K/DEF rows serve every format.
+    feats = pd.read_parquet(ARTIFACTS_DIR / "features_ppr.parquet")
+    special_md = train_special(feats[feats["position"].isin(["K", "DEF"])].copy())
+
+    r = results["ppr"]
+    write_report(r["all_rows"], r["rel_rows"], r["calib"], r["cov80"], r["cov50"],
+                 r["candidates"], r["chosen"], r["ms"], r["test"], r["n_features"],
+                 special_md, formats_md(results))
+
+    version = f"lgbm-{date.today():%Y%m%d}"
+    (PRODUCTION_DIR / "version.json").write_text(json.dumps(
+        {"model_version": version, "model_type": r["chosen"],
+         "trained_through": r["trained_through"], "test_mae": r["test_mae"],
+         "formats": {f: {"model_type": x["chosen"], "test_mae": x["test_mae"]}
+                     for f, x in results.items()}}, indent=2))
+    print(f"saved production models {version} -> {PRODUCTION_DIR}")
+
+
+def train_offense(fmt: str) -> dict:
+    """Backtest and production fit of the QB/RB/WR/TE models for one scoring format.
+    Saves to model_artifacts/current/<fmt>; returns what the report needs."""
+    print(f"\n===== {FORMAT_LABELS[fmt]} =====")
+    all_rows_df = pd.read_parquet(ARTIFACTS_DIR / f"features_{fmt}.parquet")
     df = all_rows_df[all_rows_df["position"].isin(["QB", "RB", "WR", "TE"])].copy()
     df["position"] = pd.Categorical(df["position"].astype(str),
                                     categories=["QB", "RB", "WR", "TE"])
@@ -83,23 +113,42 @@ def main() -> None:
     cov80 = ev.coverage(test[Y], test["q0.10"], test["q0.90"])
     cov50 = ev.coverage(test[Y], test["q0.25"], test["q0.75"])
 
-    special_md = train_special(special)
-    write_report(all_rows, rel_rows, calib, cov80, cov50, candidates, chosen, ms, test,
-                 len(features), special_md)
-
     # --- Production fit on every completed week ----------------------------------------
     rounds = {k: max(50, int(v * 1.1)) for k, v in ms.best_iterations().items()}
     full = df[df.season >= 2018]
     prod = fit_model_set(full, features, chosen == "per-position", rounds=rounds)
     prod.quantile_offsets = offsets  # learned on 2024 by the backtest model
-    version = f"lgbm-{date.today():%Y%m%d}"
-    prod.save(PRODUCTION_DIR)
-    (PRODUCTION_DIR / "version.json").write_text(json.dumps(
-        {"model_version": version, "model_type": chosen, "trained_through":
-         f"{int(full.season.max())} wk {int(full[full.season == full.season.max()].week.max())}",
-         "test_mae": all_rows.query("position=='ALL' and model=='LightGBM'").mae.iloc[0]},
-        indent=2))
-    print(f"saved production model {version} -> {PRODUCTION_DIR}")
+    prod.save(PRODUCTION_DIR / fmt)
+    print(f"saved {fmt} model -> {PRODUCTION_DIR / fmt}")
+    last = int(full.season.max())
+    return {"all_rows": all_rows, "rel_rows": rel_rows, "calib": calib, "cov80": cov80,
+            "cov50": cov50, "candidates": candidates, "chosen": chosen, "ms": ms,
+            "test": test, "n_features": len(features),
+            "trained_through": f"{last} wk {int(full[full.season == last].week.max())}",
+            "test_mae": float(all_rows.query("position=='ALL' and model=='LightGBM'")
+                              .mae.iloc[0])}
+
+
+def formats_md(results: dict) -> str:
+    """Report section: the same backtest for each scoring format, headline numbers only."""
+    rows = []
+    for fmt, r in results.items():
+        a = r["rel_rows"][r["rel_rows"].position == "ALL"].set_index("model")
+        md, m = a.loc["LightGBM median"], a.loc["LightGBM"]
+        best = min(a.loc["Last-3 avg", "mae"], a.loc["Season avg", "mae"])
+        rows.append({"format": FORMAT_LABELS[fmt], "model": r["chosen"],
+                     "MAE (median)": f"{md.mae:.3f}", "best baseline MAE": f"{best:.3f}",
+                     "MAE gain": f"{(best - md.mae) / best:.1%}",
+                     "Spearman": f"{m.spearman:.3f}",
+                     "80% coverage": f"{r['cov80']:.1%}"})
+    return f"""## Every scoring format (test season {TEST}, fantasy-relevant players)
+Leagues use the model set for the nearest format (points per reception 1 / 0.5 / 0). Each
+format is trained, selected, calibrated and tested exactly like the full-PPR model above,
+on labels and point features in that format. Kickers and defenses share one model: their
+scoring has no receptions.
+
+{pd.DataFrame(rows).to_markdown(index=False)}
+"""
 
 
 def train_special(df: pd.DataFrame) -> str:
@@ -161,7 +210,7 @@ def _fmt_table(t: pd.DataFrame) -> str:
 
 
 def write_report(all_rows, rel_rows, calib, cov80, cov50, candidates, chosen, ms, test,
-                 n_features, special_md="") -> None:
+                 n_features, special_md="", formats_section="") -> None:
     REPORTS_DIR.mkdir(exist_ok=True)
     _plot_mae(all_rows, rel_rows)
     _plot_calibration(test, calib)
@@ -185,7 +234,8 @@ def write_report(all_rows, rel_rows, calib, cov80, cov50, candidates, chosen, ms
 Generated {date.today():%Y-%m-%d} by `scripts/train.py`.
 
 ## Setup
-- **Target:** full-PPR fantasy points for one player in one regular-season game.
+- **Target:** full-PPR fantasy points for one player in one regular-season game (half-PPR
+  and standard models are summarized at the end).
 - **Split (time-based):** train 2018-{TRAIN_END}, validate {VALID}, test {TEST}.
   The test season is used once, for the numbers below.
 - **Features:** {n_features}, all computed from games strictly before the predicted week
@@ -236,7 +286,8 @@ If the quantiles are calibrated, the share of outcomes at or below the q-th quan
 ## Feature importance (gain, mean model)
 ![Feature importance](feature_importance.png)
 
-{special_md}"""
+{special_md}
+{formats_section}"""
     (REPORTS_DIR / "backtest.md").write_text(md, encoding="utf-8")
     print(md)
 
