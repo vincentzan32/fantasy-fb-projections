@@ -45,6 +45,9 @@ function LeagueDialog({ siteLeague, onClose }: { siteLeague: string | null | und
   }
   const others = lg.recent.filter((r) => r.key !== lg.league?.key)
   const onSite = !lg.league
+  const showSite = !onSite && !!siteLeague
+  // Offer the demo unless it's what you're on (as a connected league or as the site's own).
+  const showDemo = (lg.league?.key ?? siteLeague) !== 'demo' && !others.some((r) => r.key === 'demo')
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 pt-[8vh]"
@@ -73,10 +76,10 @@ function LeagueDialog({ siteLeague, onClose }: { siteLeague: string | null | und
           <div className="mb-5"><ErrorBox error={lg.ownersError} /></div>
         ) : null}
 
-        {(others.length > 0 || (!onSite && siteLeague) || lg.league?.key !== 'demo') && (
+        {(others.length > 0 || showSite || showDemo) && (
           <Block title="Switch league">
             <ul className="space-y-1.5">
-              {!onSite && siteLeague && (
+              {showSite && (
                 <Row label="This site's league" sub="The league this app was set up for"
                   action={<button type="button" className="btn text-xs" onClick={() => { lg.useSiteLeague(); onClose() }}>Switch</button>} />
               )}
@@ -88,7 +91,7 @@ function LeagueDialog({ siteLeague, onClose }: { siteLeague: string | null | und
                       onClick={() => lg.forget(r.key)}><Icon.x /></button>
                   </>} />
               ))}
-              {lg.league?.key !== 'demo' && !others.some((r) => r.key === 'demo') && (
+              {showDemo && (
                 <Row label="Demo league" sub="A sample 8-team league, to look around"
                   action={<button type="button" className="btn text-xs" onClick={() => choose(
                     { key: 'demo', name: 'Demo League', platform: 'demo', scoring: 'ppr', myTeamId: '1' })}>Try it</button>} />

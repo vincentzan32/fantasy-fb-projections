@@ -1,7 +1,8 @@
 # fantasy-fb-projections
 
 ML-powered fantasy football projections with Monte Carlo start/sit, trade, and playoff-odds
-simulation, built for an 8-team full-PPR Sleeper league (ESPN is supported too).
+simulation. Built for an 8-team full-PPR Sleeper league, and anyone can connect their own
+Sleeper or public ESPN league from the browser, in full-PPR, half-PPR or standard scoring.
 
 **Live app:** _not deployed yet (see [Deploy](#deploy))_
 
@@ -23,6 +24,11 @@ simulation, built for an 8-team full-PPR Sleeper league (ESPN is supported too).
   to copy (nothing is ever sent). Every option is judged by re-simulating the season. A
   chat panel lets an LLM (Gemini by default) explain those numbers; it can only call our
   own tools, never invent stats. Design notes: [docs/advisor.md](docs/advisor.md).
+- **Any league:** connect a league from the header with a Sleeper username, a league ID or
+  link, or a public ESPN league's ID. Each league gets the projections for its scoring
+  format (full PPR, half PPR or standard), and anything else that differs, like 6-point
+  passing TDs, is listed as a note. No accounts: the browser remembers your league and
+  team. Design notes: [docs/multi-league.md](docs/multi-league.md).
 
 ## Results (held-out 2025 season)
 
@@ -57,6 +63,15 @@ scoring).
 - MAE is reported for the median model and RMSE for the mean model, because each model
   minimizes that metric (explained below).
 
+Every scoring format has its own model set, trained and tested the same way
+(fantasy-relevant players, median-model MAE):
+
+| Format | Model MAE | Best baseline MAE | Better by | 80% interval coverage |
+|---|---|---|---|---|
+| Full PPR | **5.85** | 6.38 | 8.2% | 80.2% |
+| Half PPR | **5.37** | 5.88 | 8.7% | 79.3% |
+| Standard | **4.95** | 5.50 | 10.0% | 78.8% |
+
 Full report with plots: [`reports/backtest.md`](reports/backtest.md).
 
 ## Architecture
@@ -64,8 +79,8 @@ Full report with plots: [`reports/backtest.md`](reports/backtest.md).
 ```mermaid
 flowchart LR
     NFL[nflverse<br/>nflreadpy] -->|scripts/ingest.py| PG[(Postgres)]
-    PG -->|features/build.py| FEAT[Feature table<br/>no leakage]
-    FEAT -->|scripts/train.py| MODEL[LightGBM<br/>mean + 7 quantiles]
+    PG -->|features/build.py| FEAT[Feature tables<br/>one per scoring format<br/>no leakage]
+    FEAT -->|scripts/train.py| MODEL[LightGBM per format<br/>mean + 7 quantiles]
     MODEL -->|scripts/predict.py| PG
     SLP[Sleeper / ESPN<br/>league API] --> API
     PG --> API[FastAPI]
@@ -90,9 +105,10 @@ frontend/    React + TypeScript + Tailwind, hand-built SVG charts
 ## Design decisions
 
 ### Data
-- **Scoring matches the league:** standard full PPR, except interceptions are −1 (as in the
-  league's Sleeper settings). It's configured once (`config.LEAGUE_SCORING`) and used for
-  stored points, training and projections. The Sleeper loader flags any setting that differs.
+- **Scoring matches the league:** stored points are full PPR, except interceptions are −1
+  (as in the league's Sleeper settings), configured once in `config.LEAGUE_SCORING`.
+  Half PPR and standard are derived from them (minus 0.5 or 1 point per reception), so
+  other formats need no re-ingest.
 - **Fantasy points are computed from raw stats, not taken on trust.** The audit against
   nflverse's `fantasy_points_ppr` found 19 mismatches in 52,140 rows. Every one is +6
   points from a fumble-recovery TD by an offensive player, which nflverse leaves out and
@@ -164,10 +180,29 @@ drift between training and serving, and a test checks this too. Features include
   seed and that probabilities sum correctly (playoff odds sum to the number of playoff
   spots, and each team's seed distribution sums to 1).
 
+### Leagues and scoring formats
+- **One model set per scoring format, not per league:** full PPR, half PPR and standard
+  cover most leagues. A league uses the format nearest its points per reception, and every
+  other difference from that format is shown as a note. The alternatives were warning only
+  (receivers would be overvalued in half-PPR and standard leagues) or predicting each stat
+  and scoring it per league (a rewrite of the model, uncertainty and backtest).
+- Each format's label *and* its point features (rolling points, points allowed, last
+  season's PPG) are in that format, and each format is selected, calibrated and tested on
+  its own. Kickers and defenses don't catch passes, so they share one model.
+- **League keys** (`sleeper:<id>`, `espn:<id>`, `demo`) go on every league request
+  (`?league=`); no key means the site's own league. The server stays stateless and caches
+  the 64 most recent leagues for 10 minutes each.
+- **Private ESPN leagues aren't supported for visitors:** reading one takes the owner's
+  login cookies, and a public site shouldn't collect those. The site's own private league
+  can still use cookies from `.env`.
+
 ### Known limitations
 - The model predicts points *given the player plays*. Injuries are handled only through
   roster status: OUT/IR players are skipped for the current week, and players on reserve
   get no projections until they're activated.
+- The three format models are trained independently, so the gap between a player's
+  full-PPR and half-PPR projections is close to, but not exactly, half the player's expected
+  catches.
 - Players are simulated independently. Same-team correlation (a QB and his WR) and
   game-script effects aren't modeled.
 - Kicker and defense points are computed from nflverse box scores and checked against
@@ -187,9 +222,9 @@ docker compose up -d                               # Postgres on localhost:5433
 
 alembic upgrade head
 python scripts/ingest.py          # 2018-current, ~5 min first time (cached to data/raw)
-python scripts/build_features.py
-python scripts/train.py           # backtest report + production model (optional: one is committed)
-python scripts/predict.py         # projections for every remaining week
+python scripts/build_features.py # a feature table per scoring format
+python scripts/train.py           # backtest report + production models (optional: committed)
+python scripts/predict.py         # every remaining week, in every scoring format
 
 uvicorn ffproj.api.main:app --reload             # API on :8000, docs at /docs
 cd frontend && npm install && npm run dev        # app on :5173
@@ -201,9 +236,9 @@ Three layers, each assuming the one below works:
 
 | Layer | Command | What it covers |
 |---|---|---|
-| Unit | `pytest -m "not integration"` | Scoring on hand-checked examples, cleaning, the leakage test, model routing, simulation determinism, league parsing, API with a fake service, idempotent upserts, the advisor on a synthetic league (fixed seed, legal lineups and trades), chat with a fake LLM |
-| Integration | `pytest -m integration` | The real database, model files, Sleeper league and FastAPI app together: unique natural keys, every team playing each week is projected, sane quantiles, every endpoint on real data, every advisor recommendation legal on the real league, migrations up/down/up (on the test DB only) |
-| End-to-end | `cd frontend && npm run e2e` | A real browser (installed Edge via Playwright) through every page: filters, search, start/sit, trade, playoff odds, theme, and the Advisor (cards, copy button, chat, busy message). Fails on any console error |
+| Unit | `pytest -m "not integration"` | Scoring on hand-checked examples, cleaning, the leakage test, per-format points and features, model routing, simulation determinism, league parsing, league keys and scoring-format detection, API with a fake service (league and format parameters, error statuses, Sleeper connect with a mocked API), projections stored per format, idempotent upserts, the advisor on a synthetic league (fixed seed, legal lineups and trades), chat with a fake LLM |
+| Integration | `pytest -m integration` | The real database, model files, Sleeper league and FastAPI app together: unique natural keys, every team playing each week is projected in every format, half PPR below full PPR for receivers and K/DEF equal across formats, sane quantiles, every endpoint on real data, every advisor recommendation legal on the real league, migrations up/down/up (on the test DB only) |
+| End-to-end | `cd frontend && npm run e2e` | A real browser (installed Edge via Playwright) through every page: filters, search, start/sit, trade, playoff odds, theme, the Advisor (cards, copy button, chat, busy message), and switching and connecting leagues (demo, Sleeper username and links, a private ESPN league; Sleeper and ESPN mocked). Fails on any console error |
 
 `pytest` runs the first two; integration tests skip when the app database has no
 projections (as in CI). The `app` end-to-end tests need both dev servers running; the
@@ -212,20 +247,27 @@ serve a production build on :5174. One opt-in test calls Gemini for real:
 `FFPROJ_LIVE_LLM=1 pytest tests/integration/test_live_llm.py`. Lint: `ruff check .`
 
 ### Connecting your league
-**Sleeper** has a public API, so all it needs is your league ID: the number in
-`sleeper.com/leagues/<LEAGUE_ID>/...`. Set it in `.env` locally (or as a Railway variable):
+**From the app:** click the league button in the header. For Sleeper, enter your username
+(it lists your leagues and finds your team) or paste a league ID or link. For ESPN, paste
+a public league's ID or link (the number after `leagueId=`). The browser remembers the
+league and your team. Sleeper's API is public, so no login is ever needed.
+
+**The site's default league** (what visitors see first) is set on the server, in `.env`
+locally or as Railway variables. Leave it unset to start everyone on "connect a league",
+or use `LEAGUE_PLATFORM=demo` for a sample league:
 
 ```
 LEAGUE_PLATFORM=sleeper
-LEAGUE_ID=<your league id>
+LEAGUE_ID=<your league id>   # the number in sleeper.com/leagues/<LEAGUE_ID>/...
 ```
 
-`GET /league` lists any rostered players the app couldn't match to nflverse. It also returns
-`notes` if your league's scoring differs from the full-PPR scoring the model projects
-(for example half-PPR).
+`GET /league?league=<key>` lists any rostered players the app couldn't match to nflverse,
+the league's scoring format, and `notes` for scoring the projections don't cover (for
+example 6-point passing TDs).
 
-**ESPN** works too: set `LEAGUE_PLATFORM=espn`, `LEAGUE_ID`, and for private leagues the
-`ESPN_S2` and `ESPN_SWID` cookies. To get them, open DevTools on fantasy.espn.com, go to
+**A private ESPN league** can be the site's default: set `LEAGUE_PLATFORM=espn`,
+`LEAGUE_ID`, and the `ESPN_S2` and `ESPN_SWID` cookies. They're only ever sent for that
+league. To get them, open DevTools on fantasy.espn.com, go to
 Application, then Cookies, and copy `espn_s2` and `SWID` (keep SWID's curly braces). They are
 login credentials, so keep them out of git.
 
@@ -234,8 +276,9 @@ login credentials, so keep them out of git.
 **API, database and weekly job on Railway:**
 1. Create a project with a PostgreSQL database.
 2. Add a service from this repo. It builds from the `Dockerfile` and runs migrations on start.
-3. Set `DATABASE_URL` (reference the Postgres service), `LEAGUE_PLATFORM`, `LEAGUE_ID`
-   (plus `ESPN_S2`/`ESPN_SWID` for private ESPN leagues), and `FRONTEND_ORIGINS=https://<your-frontend-domain>`.
+3. Set `DATABASE_URL` (reference the Postgres service) and
+   `FRONTEND_ORIGINS=https://<your-frontend-domain>`. Optionally set the default league:
+   `LEAGUE_PLATFORM`, `LEAGUE_ID` (plus `ESPN_S2`/`ESPN_SWID` for a private ESPN league).
 4. Load the data once. One way is to point your local `.env`'s `DATABASE_URL` at Railway's
    public database URL, then run `alembic upgrade head`, `python scripts/ingest.py` and
    `python scripts/predict.py`. Switch `.env` back afterwards.
@@ -257,6 +300,11 @@ team, each judged by re-simulating the season, with a chat panel that explains t
 | ![Player](docs/screenshots/player.png) | ![Start/sit](docs/screenshots/startsit.png) |
 
 ![Playoff odds](docs/screenshots/playoffs.png)
+
+**Your league:** the header button picks your team, switches leagues, or connects a new one
+by Sleeper username, league ID or link, or a public ESPN league ID.
+
+<img src="docs/screenshots/connect.png" alt="League dialog" width="512">
 
 _Screenshots use demo mode: a fake 8-team league drafted from real players and projections.
 Regenerate them with `cd frontend && npm run screenshots`._
