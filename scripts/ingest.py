@@ -42,14 +42,18 @@ def run(seasons: list[int], refresh: bool = False, refresh_current: bool = False
     directory = load_players(refresh=refresh or refresh_current)
 
     # Stored points use the league's scoring (config.LEAGUE_SCORING).
-    player_weeks = clean.clean_player_weeks(stats_raw, get_settings().scoring)
-    roster_weeks = clean.clean_roster_weeks(rosters_raw)
-    # Kickers go in the players table (not player_weeks) so league rosters can recognise them.
-    kickers = set(rosters_raw.loc[rosters_raw["position"] == "K", "gsis_id"].dropna())
-    ids = set(player_weeks["player_id"]) | set(roster_weeks["player_id"]) | kickers
-    players = clean.clean_players(directory, rosters_raw, ids)
-    snaps, match_rate = clean.clean_snap_counts(snaps_raw, players)
+    rules = get_settings().scoring
     games = clean.clean_games(sched_raw)
+    offense = clean.clean_player_weeks(stats_raw, rules)
+    kickers = clean.clean_kicker_weeks(stats_raw, rules)
+    defenses = clean.clean_defense_weeks(stats_raw, games, rules)
+    # One table for every position; each row fills only its own position's stat columns.
+    player_weeks = pd.concat([offense, kickers, defenses], ignore_index=True)
+    roster_weeks = clean.clean_roster_weeks(rosters_raw)
+    ids = set(offense["player_id"]) | set(kickers["player_id"]) | set(roster_weeks["player_id"])
+    players = pd.concat([clean.clean_players(directory, rosters_raw, ids),
+                         clean.defense_players()], ignore_index=True)
+    snaps, match_rate = clean.clean_snap_counts(snaps_raw, players)
 
     # Scoring audit: our standard-PPR calculation vs nflverse's column, so the audit checks
     # the arithmetic regardless of league-specific rules. Disagreements go to a CSV.
@@ -65,11 +69,11 @@ def run(seasons: list[int], refresh: bool = False, refresh_current: bool = False
     upsert_df(engine, RosterWeek.__table__, roster_weeks, ["player_id", "season", "week"])
 
     print("\n=== Ingest summary ===")
-    print(player_weeks.groupby(["season", "season_type"]).size().unstack(fill_value=0))
+    print(player_weeks.groupby(["season", "position"]).size().unstack(fill_value=0))
     print(f"players: {len(players)}  games: {len(games)}  snap rows: {len(snaps)}  "
           f"roster rows: {len(roster_weeks)}")
     print(f"snap-count ID match rate: {match_rate:.1%}")
-    print(f"scoring mismatches vs nflverse: {len(mismatches)} of {len(player_weeks)} "
+    print(f"scoring mismatches vs nflverse: {len(mismatches)} of {len(offense)} "
           f"(see data/artifacts/scoring_mismatches.csv)")
 
 

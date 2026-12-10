@@ -14,6 +14,7 @@ def frames():
     pw, snaps, games, players = synthetic_league(seasons=(2021, 2022, 2023), weeks=8)
     h = prepare_history(pw, snaps)
     df = build_features(training_targets(h), h, games, players)
+    df = df[df.position.isin(["QB", "RB", "WR", "TE"])]  # the offense model's rows
     return df[df.season < 2023], df[df.season == 2023], feature_columns(df)
 
 
@@ -70,3 +71,27 @@ def _keys(per_position):
     if not per_position:
         return target_names()
     return [f"{p}__{t}" for p in ("QB", "RB", "WR", "TE") for t in target_names()]
+
+
+def test_production_model_routes_rows_by_position():
+    """Offense rows go to the offense model, K/DEF rows to the special model, order kept."""
+    from ffproj.features.build import special_feature_columns
+    from ffproj.models.predict import ProductionModel
+
+    pw, snaps, games, players = synthetic_league(seasons=(2021, 2022, 2023), weeks=8)
+    h = prepare_history(pw, snaps)
+    df = build_features(training_targets(h), h, games, players)
+    off = df[df.position.isin(["QB", "RB", "WR", "TE"])]
+    spec = df[df.position.isin(["K", "DEF"])]
+    rounds = {k: 20 for k in _keys(False)}
+    off_ms = fit_model_set(off, feature_columns(df), False, rounds=rounds)
+    spec_ms = fit_model_set(spec, special_feature_columns(df), False, rounds=rounds)
+
+    test = df[df.season == 2023]
+    p = ProductionModel(off_ms, spec_ms).predict(test)
+    assert list(p.index) == list(test.index) and not p.isna().any().any()
+    is_spec = test.position.isin(["K", "DEF"])
+    pd.testing.assert_frame_equal(p[~is_spec], off_ms.predict(test[~is_spec]))
+    pd.testing.assert_frame_equal(p[is_spec], spec_ms.predict(test[is_spec]))
+    # Without a K/DEF model (older artifacts) those rows are left out, not NaN.
+    assert list(ProductionModel(off_ms).predict(test).index) == list(test[~is_spec].index)

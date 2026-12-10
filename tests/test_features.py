@@ -8,15 +8,18 @@ from ffproj.features.build import (
     feature_columns,
     inference_targets,
     prepare_history,
+    special_feature_columns,
     training_targets,
 )
 from ffproj.models.baselines import last3_baseline, season_avg_baseline
 
 TEAMS = ["AAA", "BBB", "CCC", "DDD"]
+POSITIONS = ["QB", "RB", "WR", "TE", "K", "DEF"]
 
 
 def synthetic_league(seasons=(2022, 2023), weeks=6, seed=0):
-    """A tiny league: 4 teams, one QB/RB/WR/TE each, round-robin schedule, random stats."""
+    """A tiny league: 4 teams, one QB/RB/WR/TE/K each plus a team defense (player_id = team
+    code, as in the real data), round-robin schedule, random stats."""
     rng = np.random.default_rng(seed)
     games, rows = [], []
     for season in seasons:
@@ -30,10 +33,11 @@ def synthetic_league(seasons=(2022, 2023), weeks=6, seed=0):
                                   home_team=home, away_team=away, home_rest=7, away_rest=7,
                                   spread_line=3.0, total_line=44.0, div_game=0, roof="outdoors"))
                 for team, opp in [(home, away), (away, home)]:
-                    for pos in ["QB", "RB", "WR", "TE"]:
+                    for pos in POSITIONS:
                         r = {c: float(rng.integers(0, 10)) for c in ROLL_STATS
                              if c not in ("td_total", "offense_pct")}
-                        r.update(player_id=f"{team}-{pos}", position=pos, season=season,
+                        pid = team if pos == "DEF" else f"{team}-{pos}"
+                        r.update(player_id=pid, position=pos, season=season,
                                  week=week, season_type="REG", game_id=gid, team=team,
                                  opponent=opp, player_name=f"{team} {pos}",
                                  passing_tds=0.0, rushing_tds=0.0, receiving_tds=0.0)
@@ -68,11 +72,12 @@ def test_no_leakage_features_ignore_week_n_and_later(cut_season, cut_week):
     snaps2.loc[future.to_numpy(), "offense_pct"] = 0.01
     pert = _features(pw2, snaps2, games, players)
 
-    cols = feature_columns(base)
+    # Both models' features: offense and kicker/defense.
+    cols = list(dict.fromkeys(feature_columns(base) + special_feature_columns(base)))
     key = ["player_id", "season", "week"]
     a = base[(base.season == cut_season) & (base.week == cut_week)].sort_values(key)
     b = pert[(pert.season == cut_season) & (pert.week == cut_week)].sort_values(key)
-    assert len(a) == 16
+    assert len(a) == 4 * len(POSITIONS)
     pd.testing.assert_frame_equal(a[cols].reset_index(drop=True),
                                   b[cols].reset_index(drop=True))
 
@@ -127,6 +132,8 @@ def test_spread_and_implied_total_from_team_perspective():
     # spread_line=3 (home favored by 3), total 44: home 23.5, away 20.5
     assert home["team_spread"] == 3.0 and home["implied_team_total"] == 23.5
     assert away["team_spread"] == -3.0 and away["implied_team_total"] == 20.5
+    # The opponent's implied total is the other side of the same line.
+    assert home["opp_implied_total"] == 20.5 and away["opp_implied_total"] == 23.5
 
 
 def test_inference_rows_match_training_features():
@@ -137,7 +144,8 @@ def test_inference_rows_match_training_features():
     rosters = pw[["player_id", "season", "week", "team", "position"]].assign(status="ACT")
     up = inference_targets(2023, 3, rosters, games, players)
     inf = build_features(up, h, games, players)
-    cols = feature_columns(train)
+    assert (up["position"] == "DEF").sum() == 4  # one defense per team playing
+    cols = list(dict.fromkeys(feature_columns(train) + special_feature_columns(train)))
     key = ["player_id"]
     a = train[(train.season == 2023) & (train.week == 3)].sort_values(key)[cols]
     b = inf.sort_values(key)[cols]
@@ -165,3 +173,28 @@ def test_asof_uses_current_form_with_future_game_context():
     pd.testing.assert_frame_equal(now[form], later[form])
     assert (later["weeks_since_last_game"] == 1).all()  # not 4: no fake absence
     assert (later["week"] == 6).all()
+
+
+def test_defense_inference_rows_come_from_the_schedule():
+    """Defenses aren't on weekly rosters: every team with a game that week gets one."""
+    pw, snaps, games, players = synthetic_league()
+    offense_only = pw[pw.position != "DEF"]
+    rosters = offense_only[["player_id", "season", "week", "team", "position"]].assign(
+        status="ACT")
+    up = inference_targets(2023, 3, rosters, games, players).set_index("player_id")
+    defs = up[up.position == "DEF"]
+    assert sorted(defs.index) == TEAMS
+    assert (defs["team"] == defs.index).all()
+    # Each defense faces the right opponent.
+    g = games[(games.season == 2023) & (games.week == 3)].iloc[0]
+    assert defs.loc[g.home_team, "opponent"] == g.away_team
+
+
+def test_special_features_are_numeric_and_include_position():
+    pw, snaps, games, players = synthetic_league()
+    f = _features(pw, snaps, games, players)
+    cols = special_feature_columns(f)
+    assert "position" in cols and "opp_implied_total" in cols
+    assert all(f[c].dtype == "float64" for c in cols if c != "position")
+    assert set(f.loc[f.position.isin(["K", "DEF"]), "position"].astype(str)) == {"K", "DEF"}
+

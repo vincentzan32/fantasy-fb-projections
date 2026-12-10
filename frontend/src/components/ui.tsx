@@ -97,7 +97,7 @@ export function Loading({ label = 'Loading…', rows = 6 }: { label?: string; ro
   )
 }
 
-const POS_KEYS = new Set(['QB', 'RB', 'WR', 'TE'])
+const POS_KEYS = new Set(['QB', 'RB', 'WR', 'TE', 'K', 'DEF'])
 
 export function PositionBadge({ pos }: { pos: string | null }) {
   const key = pos && POS_KEYS.has(pos) ? pos.toLowerCase() : 'other'

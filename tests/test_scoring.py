@@ -91,3 +91,54 @@ def test_league_scoring_interceptions_minus_one():
     # 250*0.04=10 + 2*4=8 - 2 INT * 1 = 16 (vs 14 in standard scoring)
     df = pd.DataFrame([{"passing_yards": 250, "passing_tds": 2, "passing_interceptions": 2}])
     assert compute_fantasy_points(df, LEAGUE_SCORING).iloc[0] == pytest.approx(16.0)
+
+
+# ----------------------------------------------------------------------------- kickers
+
+def kicker_points(**stats) -> float:
+    from ffproj.ingest.scoring import compute_kicker_points
+    return compute_kicker_points(pd.DataFrame([stats])).iloc[0]
+
+
+def test_kicker_line_by_distance():
+    # FGs: 25 yd 3 + 38 yd 3 + 44 yd 4 + 52 yd 5 = 15; 3 XP = 3  -> 18.0
+    assert kicker_points(fg_made_20_29=1, fg_made_30_39=1, fg_made_40_49=1, fg_made_50_59=1,
+                         pat_made=3) == pytest.approx(18.0)
+
+
+def test_kicker_misses_and_blocks_both_cost_a_point():
+    # 2 FG made 6 + 60+ yd 6 = 12; 1 missed + 1 blocked FG = -2; 2 XP made 2 - 1 missed
+    # - 1 blocked = 0  -> 10.0
+    assert kicker_points(fg_made_0_19=1, fg_made_30_39=1, fg_made_60_=1, fg_missed=1,
+                         fg_blocked=1, pat_made=2, pat_missed=1,
+                         pat_blocked=1) == pytest.approx(10.0)
+
+
+# ----------------------------------------------------------------------------- defenses
+
+@pytest.mark.parametrize("allowed,expected", [
+    (0, 10.0), (1, 7.0), (6, 7.0), (7, 4.0), (13, 4.0), (14, 1.0), (20, 1.0), (21, 0.0),
+    (27, 0.0), (28, -1.0), (34, -1.0), (35, -4.0), (52, -4.0),
+])
+def test_points_allowed_tiers(allowed, expected):
+    from ffproj.ingest.scoring import points_allowed_score
+    assert points_allowed_score(pd.Series([allowed])).iloc[0] == expected
+
+
+def test_defense_line():
+    from ffproj.ingest.scoring import compute_defense_points
+    # 4 sacks 4 + 2 INT 4 + 1 fumble recovery 2 + 2 forced fumbles 2 + 1 TD 6
+    # + 1 safety 2 + 1 blocked kick 2 = 22; 10 points allowed -> +4  -> 26.0
+    row = pd.DataFrame([{"def_sacks": 4, "def_interceptions": 2, "def_fumble_recoveries": 1,
+                         "def_fumbles_forced": 2, "def_tds": 1, "def_safeties": 1,
+                         "def_blocked_kicks": 1, "def_points_allowed": 10}])
+    assert compute_defense_points(row).iloc[0] == pytest.approx(26.0)
+
+
+def test_bad_defense_goes_negative():
+    from ffproj.ingest.scoring import compute_defense_points
+    # 1 sack 1; 38 points allowed -> -4  -> -3.0
+    row = pd.DataFrame([{"def_sacks": 1, "def_interceptions": 0, "def_fumble_recoveries": 0,
+                         "def_fumbles_forced": 0, "def_tds": 0, "def_safeties": 0,
+                         "def_blocked_kicks": 0, "def_points_allowed": 38}])
+    assert compute_defense_points(row).iloc[0] == pytest.approx(-3.0)

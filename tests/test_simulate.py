@@ -208,3 +208,22 @@ def test_completed_playoff_weeks_use_actual_scores():
     alive = ["T7", "T6", "T2", "T3"]
     assert odds.loc[alive, "champion_prob"].sum() == pytest.approx(1.0)
     assert odds.loc["T0", "playoff_prob"] == 0.0
+
+
+def test_lineup_starts_projected_kicker_and_defense():
+    from ffproj.simulate.engine import choose_lineup
+    proj = pd.DataFrame({"position": ["K", "K", "DEF", "DEF", "WR"],
+                         "mean": [7.5, 9.0, 6.0, 8.5, 12.0]},
+                        index=["k1", "k2", "DET", "SF", "wr1"])
+    starters = choose_lineup(list(proj.index), proj, {"WR": 1, "FLEX": 1, "K": 1, "DEF": 1})
+    assert sorted(starters) == ["SF", "k2", "wr1"]  # best K and DEF; neither can flex
+
+
+def test_team_score_includes_kicker_and_defense_draws():
+    from ffproj.simulate.engine import draw_players, team_scores
+    book = {14: pd.DataFrame([_proj(10, pos="WR"), _proj(8, pos="K"), _proj(6, pos="DEF")],
+                             index=["wr1", "k1", "DET"])}
+    rosters = {"1": ["wr1", "k1", "DET"]}
+    draws = draw_players(book, set(rosters["1"]), [14], 20_000, np.random.default_rng(0))
+    pts = team_scores(rosters, book, draws, [14], {"WR": 1, "K": 1, "DEF": 1})["1"][0]
+    assert pts.mean() == pytest.approx(24.0, abs=0.2)  # 10 + 8 + 6, no extra noise

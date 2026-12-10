@@ -10,18 +10,15 @@ SLOT_ELIGIBILITY = {
     "QB": {"QB"}, "RB": {"RB"}, "WR": {"WR"}, "TE": {"TE"},
     "FLEX": {"RB", "WR", "TE"}, "WRRB_FLEX": {"RB", "WR"}, "REC_FLEX": {"WR", "TE"},
     "SUPER_FLEX": {"QB", "RB", "WR", "TE"},
+    "K": {"K"}, "DEF": {"DEF"},
 }
-
-# Positions we don't model (kickers, team defenses): league-average normal distributions.
-# They're identical for every team, so they add realistic matchup noise without bias.
-UNMODELED_SLOTS = {"K": (8.0, 4.0), "DEF": (7.0, 5.5)}
 
 
 @dataclass
 class Team:
     team_id: str
     name: str
-    player_ids: list[str]           # gsis ids of rostered players we can project
+    player_ids: list[str]           # rostered players we can project (DEF ids are team codes)
     wins: int = 0
     losses: int = 0
     ties: int = 0

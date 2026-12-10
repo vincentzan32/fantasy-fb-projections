@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from ffproj.simulate.distributions import sample
-from ffproj.simulate.league import SLOT_ELIGIBILITY, UNMODELED_SLOTS, League
+from ffproj.simulate.league import SLOT_ELIGIBILITY, League
 
 QCOLS = ["q0.05", "q0.10", "q0.25", "q0.50", "q0.75", "q0.90", "q0.95"]
 DEFAULT_SIMS = 10_000
@@ -89,8 +89,7 @@ def choose_lineup(player_ids: list[str], week_proj: pd.DataFrame, slots: dict) -
 
 
 def team_scores(rosters: dict[str, list[str]], book: Book, draws: Draws, weeks: list[int],
-                slots: dict, rng: np.random.Generator,
-                unavailable_first_week: set | None = None) -> dict[str, np.ndarray]:
+                slots: dict, unavailable_first_week: set | None = None) -> dict[str, np.ndarray]:
     """Simulated points per team: {team_id: array (n_weeks, n_sims)}."""
     out = {}
     for tid in sorted(rosters):
@@ -104,9 +103,6 @@ def team_scores(rosters: dict[str, list[str]], book: Book, draws: Draws, weeks: 
             pts = np.zeros(draws.n_sims)
             for pid in starters:
                 pts += draws.get(w, pid)
-            for slot, (mu, sd) in UNMODELED_SLOTS.items():
-                for _ in range(slots.get(slot, 0)):
-                    pts += rng.normal(mu, sd, draws.n_sims)
             weekly.append(pts)
         out[tid] = np.array(weekly).reshape(len(weeks), draws.n_sims)
     return out
@@ -125,7 +121,7 @@ def playoff_odds(league: League, book: Book, n_sims: int = DEFAULT_SIMS, seed: i
         draws = draw_players(book, {p for r in rosters.values() for p in r}, sim_weeks, n_sims,
                              rng)
     scores = team_scores(rosters, book, draws, sim_weeks, league.slots,
-                         np.random.default_rng(seed + 1), league.unavailable_now)
+                         league.unavailable_now)
     n_reg = len(weeks)
 
     team_ids = sorted(rosters)

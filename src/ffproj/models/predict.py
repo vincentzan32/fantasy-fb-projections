@@ -10,14 +10,38 @@ from ffproj.db.models import Projection
 from ffproj.db.upsert import upsert_df
 from ffproj.features.build import build_features, inference_targets
 from ffproj.features.load import Tables, load_tables
-from ffproj.models.train import ModelSet
+from ffproj.models.train import ModelSet, target_names
 
 PRODUCTION_DIR = PROJECT_ROOT / "model_artifacts" / "current"
 
 
-def load_production_model() -> tuple[ModelSet, str]:
+class ProductionModel:
+    """The offense model plus the kicker/defense model behind one `predict`.
+
+    Each row goes to the model for its position. Without a K/DEF model (older artifacts),
+    kicker and defense rows are dropped from the output.
+    """
+
+    def __init__(self, offense: ModelSet, special: ModelSet | None = None):
+        self.offense, self.special = offense, special
+
+    def predict(self, df: pd.DataFrame) -> pd.DataFrame:
+        is_special = df["position"].astype(str).isin(["K", "DEF"])
+        parts = []
+        if (~is_special).any():
+            parts.append(self.offense.predict(df[~is_special]))
+        if is_special.any() and self.special is not None:
+            parts.append(self.special.predict(df[is_special]))
+        if not parts:
+            return pd.DataFrame(columns=target_names(), dtype=float)
+        return pd.concat(parts).sort_index()
+
+
+def load_production_model() -> tuple[ProductionModel, str]:
     version = json.loads((PRODUCTION_DIR / "version.json").read_text())["model_version"]
-    return ModelSet.load(PRODUCTION_DIR), version
+    special_dir = PRODUCTION_DIR / "special"
+    special = ModelSet.load(special_dir) if (special_dir / "meta.json").exists() else None
+    return ProductionModel(ModelSet.load(PRODUCTION_DIR), special), version
 
 
 def next_week(games: pd.DataFrame) -> tuple[int, int]:
@@ -31,7 +55,8 @@ def next_week(games: pd.DataFrame) -> tuple[int, int]:
     return int(first["season"]), int(first["week"])
 
 
-def project_week(tables: Tables, season: int, week: int, model: ModelSet) -> pd.DataFrame:
+def project_week(tables: Tables, season: int, week: int,
+                 model: ProductionModel) -> pd.DataFrame:
     """Projection rows (mean + quantiles) for every active player with a game that week.
 
     Only games before (season, week) feed the features, so this also works for past weeks.
@@ -41,6 +66,7 @@ def project_week(tables: Tables, season: int, week: int, model: ModelSet) -> pd.
                                 tables.players)
     feats = build_features(targets, history, tables.games, tables.players)
     preds = model.predict(feats)
+    feats = feats.loc[preds.index]
     out = feats[["player_id", "player_name", "position", "team", "opponent", "season",
                  "week"]].copy()
     out["position"] = out["position"].astype(str)
@@ -49,7 +75,7 @@ def project_week(tables: Tables, season: int, week: int, model: ModelSet) -> pd.
 
 
 def project_weeks(tables: Tables, season: int, weeks: list[int],
-                  model: ModelSet) -> dict[int, pd.DataFrame]:
+                  model: ProductionModel) -> dict[int, pd.DataFrame]:
     """Rest-of-season "book" for the simulator: {week: projections indexed by player_id}.
 
     Every week uses form as of the first week in `weeks` (what we actually know today),
@@ -66,6 +92,7 @@ def project_weeks(tables: Tables, season: int, weeks: list[int],
         feats = build_features(targets, tables.history, tables.games, tables.players,
                                asof=asof)
         preds = model.predict(feats)
+        feats = feats.loc[preds.index]
         df = pd.concat([feats[["player_id", "player_name", "team", "opponent"]],
                         feats["position"].astype(str), preds], axis=1)
         book[w] = df.set_index("player_id")

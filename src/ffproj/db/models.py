@@ -15,7 +15,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from ffproj.ingest.clean import PLAYER_WEEK_STAT_COLUMNS
+from ffproj.ingest.clean import DEF_STAT_COLUMNS, KICK_STAT_COLUMNS, PLAYER_WEEK_STAT_COLUMNS
 
 
 class Base(DeclarativeBase):
@@ -75,10 +75,11 @@ class PlayerWeek(Base):
     fantasy_points_ppr_nflverse: Mapped[float | None] = mapped_column(Float)
 
 
-# The ~30 raw stat columns are all nullable floats; add them to the table programmatically
-# rather than writing out 30 near-identical lines. (They're table columns used by Core
-# inserts and pandas reads, not ORM attributes.)
-for _col in PLAYER_WEEK_STAT_COLUMNS:
+# The ~50 raw stat columns are all nullable floats; add them to the table programmatically
+# rather than writing out 50 near-identical lines. (They're table columns used by Core
+# inserts and pandas reads, not ORM attributes.) Kicker and team-defense rows share the
+# table: each row fills only its own position's columns.
+for _col in [*PLAYER_WEEK_STAT_COLUMNS, *KICK_STAT_COLUMNS, *DEF_STAT_COLUMNS]:
     PlayerWeek.__table__.append_column(Column(_col, Float, nullable=True))
 
 

@@ -5,7 +5,7 @@ import { RangeAxis, RangeBar, RangeKey } from '../components/charts'
 import { ErrorBox, Loading, PageTitle, PositionBadge, Segmented } from '../components/ui'
 import { pts, useAsync } from '../hooks'
 
-const POSITIONS = ['ALL', 'QB', 'RB', 'WR', 'TE'] as const
+const POSITIONS = ['ALL', 'QB', 'RB', 'WR', 'TE', 'K', 'DEF'] as const
 const BAR_W = 300
 
 export default function Rankings() {

@@ -13,7 +13,7 @@ import time
 
 import pandas as pd
 
-from ffproj.config import Settings, get_settings
+from ffproj.config import ALL_POSITIONS, Settings, get_settings
 from ffproj.simulate.league import DEFAULT_SLOTS, League, Matchup, Team
 
 # ESPN lineup-slot label -> our slot name. Bench / IR slots are ignored.
@@ -23,6 +23,8 @@ ESPN_SLOT_MAP = {
     "K": "K", "D/ST": "DEF",
 }
 UNAVAILABLE_STATUSES = {"OUT", "INJURY_RESERVE", "SUSPENSION"}
+# ESPN team abbreviations that differ from nflverse's (used to match D/ST to a team code).
+ESPN_TEAM_CODES = {"WSH": "WAS", "LAR": "LA"}
 
 
 def _norm_name(name: str) -> str:
@@ -60,8 +62,12 @@ def league_from_espn(espn, players: pd.DataFrame, season: int) -> tuple[League, 
     for t in espn.teams:
         pids = []
         for pl in t.roster:
-            if pl.position not in ("QB", "RB", "WR", "TE"):
-                continue  # K and D/ST are modelled as league-average noise
+            if pl.position == "D/ST":  # a team defense: our id is the team code
+                team = str(getattr(pl, "proTeam", "") or "").upper()
+                pids.append(ESPN_TEAM_CODES.get(team, team))
+                continue
+            if pl.position not in ALL_POSITIONS:
+                continue
             gsis = by_espn.get(str(pl.playerId)) or by_name.get((_norm_name(pl.name),
                                                                   pl.position))
             if gsis is None:
@@ -113,18 +119,23 @@ def demo_league(book: dict, season: int, n_teams: int = 8, reg_weeks: int = 16,
     rng = np.random.default_rng(seed)
     current = min(book)
     pool = book[current].sort_values("mean", ascending=False)
-    need = {"QB": 2, "RB": 5, "WR": 5, "TE": 2}
+    need = {"QB": 2, "RB": 5, "WR": 5, "TE": 2, "K": 1, "DEF": 1}
     rosters: list[list[str]] = [[] for _ in range(n_teams)]
     counts = [dict.fromkeys(need, 0) for _ in range(n_teams)]
     order = list(range(n_teams))
     rnd = 0
-    while any(sum(c.values()) < sum(need.values()) for c in counts) and len(pool):
+    picked_any = True
+    # Stop once a whole round drafts nobody (e.g. the book has no kickers to fill K).
+    while picked_any and any(sum(c.values()) < sum(need.values()) for c in counts):
+        picked_any = False
         for t in (order if rnd % 2 == 0 else order[::-1]):
             for pid, row in pool.iterrows():
-                if counts[t][row["position"]] < need[row["position"]]:
+                pos = row["position"]
+                if counts[t].get(pos, need.get(pos, 0)) < need.get(pos, 0):
                     rosters[t].append(pid)
-                    counts[t][row["position"]] += 1
+                    counts[t][pos] += 1
                     pool = pool.drop(pid)
+                    picked_any = True
                     break
         rnd += 1
     names = ["Gridiron Gurus", "Fourth & Long", "Hail Mary Heroes", "Blitz Brigade",
@@ -203,13 +214,12 @@ def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
         reserve = set(r.get("reserve") or [])  # players in IR slots
         pids = []
         for sid in r.get("players") or []:
+            # Team defenses are in the players table too, keyed by Sleeper's team code ("DET").
             gsis = by_sleeper.get(str(sid))
             if gsis is None:
-                # Team defenses use team abbreviations ("DET"); kickers aren't in our data.
-                if not str(sid).isalpha():
-                    unmatched.append({"team": name, "sleeper_id": str(sid)})
+                unmatched.append({"team": name, "sleeper_id": str(sid)})
                 continue
-            if gsis_pos.get(gsis) not in ("QB", "RB", "WR", "TE"):
+            if gsis_pos.get(gsis) not in ALL_POSITIONS:
                 continue
             pids.append(gsis)
             if sid in reserve:
