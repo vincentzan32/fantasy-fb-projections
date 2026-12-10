@@ -78,6 +78,16 @@ class Settings(BaseSettings):
     espn_s2: str = ""
     espn_swid: str = ""
 
+    # Advisor. MY_TEAM (team name or manager's display name) is the team the page opens on.
+    my_team: str = ""
+    advisor_sims: int = 20_000
+    # Chat (backend only; the browser never sees these). Everything else works without a key.
+    llm_provider: str = "gemini"      # "gemini", "anthropic" or "fake"
+    gemini_api_key: str = ""
+    gemini_model: str = ""            # blank: the default in advisor/llm.py
+    anthropic_api_key: str = ""
+    anthropic_model: str = ""
+
     scoring: ScoringRules = LEAGUE_SCORING
 
 

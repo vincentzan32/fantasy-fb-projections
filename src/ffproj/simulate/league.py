@@ -23,6 +23,14 @@ class Team:
     losses: int = 0
     ties: int = 0
     points_for: float = 0.0
+    owner: str = ""                 # platform display name of the manager
+    # Current lineup as set on the platform, one entry per starting slot in
+    # League.starter_slots order (None = empty slot or a player we can't match).
+    starters: list = field(default_factory=list)
+    reserve: list = field(default_factory=list)  # players in IR slots (subset of player_ids)
+    # Players counting against the active-roster limit (bench + starters, excluding IR and
+    # taxi), including ones we can't match. None if the platform didn't say.
+    roster_size: int | None = None
 
 
 @dataclass
@@ -50,6 +58,23 @@ class League:
     playoff_weeks: list = field(default_factory=list)
     # Real scores for completed playoff weeks: {(team_id, week): points}.
     actual_scores: dict = field(default_factory=dict)
+    # Roster rules (Sleeper). starter_slots keeps the platform's slot order.
+    starter_slots: list = field(default_factory=list)
+    bench_slots: int | None = None
+    ir_slots: int = 0
+    ir_rules: dict = field(default_factory=dict)  # e.g. {"reserve_allow_out": 1}
+    trade_deadline: int | None = None   # last week trades are processed (None = unknown)
+
+    @property
+    def max_active(self) -> int | None:
+        """Most players a team may hold outside IR (starters + bench)."""
+        if self.bench_slots is None:
+            return None
+        return sum(self.slots.values()) + self.bench_slots
+
+    @property
+    def trades_open(self) -> bool:
+        return self.trade_deadline is None or self.current_week <= self.trade_deadline
 
     def team(self, team_id: str) -> Team:
         return next(t for t in self.teams if t.team_id == team_id)

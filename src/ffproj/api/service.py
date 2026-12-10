@@ -1,16 +1,35 @@
 """Data access for the API. Projections are read from Postgres and cached in memory until the
 weekly job writes a newer batch (detected via max(created_at))."""
 
+import logging
 import re
 import threading
+import time
+from datetime import UTC, datetime
 
 import pandas as pd
 from sqlalchemy import Engine, text
 
+from ffproj.advisor import chat, llm
+from ffproj.advisor.context import AdvisorContext, build_context
+from ffproj.advisor.report import advise
 from ffproj.config import get_settings
 from ffproj.ingest.league import demo_league, fetch_league
+from ffproj.ingest.sleeper_players import load_directory
 from ffproj.models.predict import load_book
 from ffproj.simulate.engine import QCOLS
+
+log = logging.getLogger(__name__)
+DIRECTORY_TTL = 3600  # re-read the (daily) Sleeper directory cache at most hourly
+ADVICE_CACHE_SIZE = 16
+
+
+class UnknownTeam(LookupError):
+    pass
+
+
+class NoProjections(LookupError):
+    pass
 
 POSITION_TOKENS = {"qb", "rb", "wr", "te", "k", "def"}
 POSITION_ALIASES = {"dst": "def", "pk": "k"}
@@ -25,12 +44,17 @@ def _norm(text: str) -> str:
 
 
 class Service:
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine | None):
         self.engine = engine
         self._lock = threading.Lock()
         self._book_key = None
         self._book: dict[int, pd.DataFrame] = {}
         self._players: pd.DataFrame | None = None
+        self._directory: tuple[float, pd.DataFrame | None] | None = None
+        self._form: dict[int, pd.DataFrame] = {}
+        self._advice: dict[tuple, dict] = {}
+        self._advice_lock = threading.Lock()
+        self._provider: tuple[tuple, llm.Provider] | None = None
 
     # ------------------------------------------------------------------ basics
     def _scalar(self, sql: str, **params):
@@ -136,3 +160,93 @@ class Service:
                 raise RuntimeError("no projections stored yet")
             return demo_league(book, season), []
         return fetch_league(self.players(), season=season)
+
+    # ------------------------------------------------------------------ advisor
+    def directory(self) -> pd.DataFrame | None:
+        """Sleeper's player directory (injuries), or None if it can't be loaded."""
+        now = time.time()
+        if self._directory is None or now - self._directory[0] > DIRECTORY_TTL:
+            try:
+                d = load_directory()
+            except Exception as e:  # offline with no cache: advise without injury data
+                log.warning("Sleeper directory unavailable: %s", e)
+                d = None
+            self._directory = (now, d)
+        return self._directory[1]
+
+    def form(self, season: int) -> pd.DataFrame:
+        """Per player and season (this one and last): games, points per game, last week."""
+        if season not in self._form:
+            with self.engine.connect() as conn:
+                self._form[season] = pd.read_sql(text(
+                    "select player_id, season, count(*) as games, "
+                    "avg(fantasy_points_ppr) as ppg, max(week) as last_week "
+                    "from player_weeks where season_type = 'REG' and season >= :s "
+                    "group by player_id, season"), conn, params={"s": season - 1})
+        return self._form[season]
+
+    @staticmethod
+    def default_team(league) -> str:
+        """MY_TEAM matched on team name or manager name (case-insensitive), else the first
+        team."""
+        want = get_settings().my_team.strip().lower()
+        for t in league.teams:
+            if want and want in (t.name.lower(), (t.owner or "").lower()):
+                return t.team_id
+        return league.teams[0].team_id
+
+    def advisor_context(self, team_id: str, league=None) -> AdvisorContext:
+        season, book = self.book()
+        if not book:
+            raise NoProjections("no projections stored yet: run scripts/predict.py")
+        league = league or self.league()[0]
+        if team_id not in {t.team_id for t in league.teams}:
+            raise UnknownTeam(f"no team {team_id!r} in the league")
+        return build_context(league, team_id, book, self.players(), self.directory(),
+                             self.form(season), season=season,
+                             n_sims=get_settings().advisor_sims, seed=0)
+
+    def advice(self, team_id: str) -> dict:
+        """advise() for a team, cached until projections or the league's rosters change.
+
+        The key combines the projection batch with a fingerprint of rosters, lineups,
+        records and the current week, so a waiver pickup on the platform shows up on the
+        next league refresh, while repeat visits are instant.
+        """
+        league, _ = self.league()
+        key = (self._book_key_now(), team_id, _league_fingerprint(league))
+        with self._advice_lock:  # one computation at a time; the second caller hits cache
+            if key not in self._advice:
+                t0 = time.time()
+                report = advise(self.advisor_context(team_id, league))
+                report["projection_version"] = key[0][2] if key[0] else None
+                report["generated_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+                report["seconds"] = round(time.time() - t0, 2)
+                if len(self._advice) >= ADVICE_CACHE_SIZE:
+                    self._advice.pop(next(iter(self._advice)))
+                self._advice[key] = report
+            return self._advice[key]
+
+    def chat_provider(self) -> llm.Provider:
+        """The configured LLM provider (client reused across requests). Raises
+        llm.LLMNotConfigured when the provider's key is missing."""
+        st = get_settings()
+        key = (st.llm_provider, st.gemini_api_key, st.gemini_model, st.anthropic_api_key,
+               st.anthropic_model)
+        if self._provider is None or self._provider[0] != key:
+            self._provider = (key, llm.get_provider(st))
+        return self._provider[1]
+
+    def chat(self, team_id: str, message: str, history: list[dict]) -> dict:
+        provider = self.chat_provider()  # fails fast before any advisor work
+        return chat.answer(provider, chat.AdvisorTools(self, team_id), message, history)
+
+    def _book_key_now(self):
+        self.book()
+        return self._book_key
+
+
+def _league_fingerprint(league) -> int:
+    return hash((league.current_week, tuple(
+        (t.team_id, tuple(t.player_ids), tuple(t.starters), tuple(t.reserve), t.wins,
+         t.losses, t.ties) for t in league.teams)))

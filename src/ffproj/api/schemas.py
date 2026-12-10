@@ -1,6 +1,8 @@
 """Pydantic request/response models (these also drive the OpenAPI docs at /docs)."""
 
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Range(BaseModel):
@@ -147,3 +149,227 @@ class Meta(BaseModel):
     model_version: str | None
     projections_updated: str | None
     league_configured: bool
+
+
+# --------------------------------------------------------------------------- advisor
+class AdvisorPlayer(BaseModel):
+    player_id: str
+    name: str
+    position: str
+    team: str | None = None
+    injury_status: str | None = None
+    proj: float | None = None          # projection for the week in question, if any
+    opponent: str | None = None
+    note: str | None = None            # why there's no projection (bye, Out, ...)
+
+
+class TeamRef(BaseModel):
+    team_id: str
+    name: str
+    owner: str | None = None
+
+
+class LineupSlot(BaseModel):
+    slot: str
+    player: AdvisorPlayer | None
+
+
+class Swap(BaseModel):
+    start: AdvisorPlayer
+    bench: AdvisorPlayer | None
+    slot: str
+    gain: float
+    win_prob_after: float | None
+
+
+class StartSitAdvice(BaseModel):
+    week: int
+    opponent: TeamRef | None
+    current: list[LineupSlot]
+    best: list[LineupSlot]
+    swaps: list[Swap]
+    projected_current: float | None
+    projected_best: float
+    win_prob_current: float | None
+    win_prob_best: float | None
+    alerts: list[str]
+
+
+class WeekPoints(BaseModel):
+    week: int
+    add: float | None
+    drop: float | None
+
+
+class WaiverAdvice(BaseModel):
+    add: AdvisorPlayer
+    add_ros_points: float
+    drop: AdvisorPlayer | None
+    move_to_ir: AdvisorPlayer | None
+    uses_open_spot: bool
+    points_gain: float
+    playoff_prob_before: float | None
+    playoff_prob_after: float | None
+    playoff_prob_delta: float | None
+    champion_prob_before: float | None
+    champion_prob_after: float | None
+    champion_prob_delta: float | None
+    weekly: list[WeekPoints]
+
+
+class StreamAdvice(BaseModel):
+    position: str
+    add: AdvisorPlayer
+    current: AdvisorPlayer | None
+    drop: AdvisorPlayer | None
+    move_to_ir: AdvisorPlayer | None
+    uses_open_spot: bool
+    week_gain: float
+    points_gain: float
+    champion_prob_delta: float | None
+    playoff_prob_delta: float | None
+
+
+class PlayerForm(BaseModel):
+    ppg: float
+    games: int
+    season: int
+    last_week: int
+
+
+class StashAdvice(BaseModel):
+    player: AdvisorPlayer
+    status: str | None
+    body_part: str | None
+    notes: str | None
+    form: PlayerForm | None
+    projection_source: str
+    playoff_ppg_if_healthy: float
+    drop_when_activated: AdvisorPlayer
+    champion_prob_before: float | None
+    champion_prob_if_returns: float | None
+    champion_prob_delta_if_returns: float | None
+    points_gain_if_returns: float
+    assumption: str
+
+
+class MoveToIR(BaseModel):
+    player: AdvisorPlayer
+    status: str | None
+    reason: str
+
+
+class IRAdvice(BaseModel):
+    open_slots: int
+    move_to_ir: list[MoveToIR]
+    stashes: list[StashAdvice]
+
+
+class TradeImpact(BaseModel):
+    sim_points_delta: float
+    playoff_prob_before: float | None
+    playoff_prob_after: float | None
+    playoff_prob_delta: float | None
+    champion_prob_before: float | None
+    champion_prob_after: float | None
+    champion_prob_delta: float | None
+
+
+class TradeMove(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    player: AdvisorPlayer
+    from_team: TeamRef = Field(alias="from")
+    to: TeamRef
+
+
+class TwoTeamTrade(BaseModel):
+    kind: str
+    partner: TeamRef
+    give: list[AdvisorPlayer]
+    get: list[AdvisorPlayer]
+    partner_drops: list[AdvisorPlayer]
+    me: TradeImpact
+    them: TradeImpact
+    win_win: bool
+    message: str
+
+
+class ThreeWayTrade(BaseModel):
+    kind: str
+    teams: list[TeamRef]
+    moves: list[TradeMove]
+    give: list[AdvisorPlayer]
+    get: list[AdvisorPlayer]
+    me: TradeImpact
+    others: dict[str, TradeImpact]
+    win_win: bool
+    message: str
+
+
+class TradeAdvice(BaseModel):
+    open: bool
+    deadline: int | None
+    two_team: list[TwoTeamTrade]
+    three_way: list[ThreeWayTrade]
+
+
+class AdvisorOdds(BaseModel):
+    playoff_prob: float | None
+    champion_prob: float | None
+    sim_points: float | None
+
+
+class RosterStatus(BaseModel):
+    active: int
+    max_active: int | None
+    open_spots: int | None
+    ir_slots: int
+    open_ir_slots: int
+
+
+class AdvisorReport(BaseModel):
+    team: TeamRef
+    season: int
+    week: int
+    weeks: list[int]
+    n_sims: int
+    seed: int
+    odds: AdvisorOdds
+    roster: RosterStatus
+    start_sit: StartSitAdvice
+    waivers: list[WaiverAdvice]
+    streaming: list[StreamAdvice]
+    ir: IRAdvice
+    trades: TradeAdvice
+    notes: list[str]
+    projection_version: str | None = None
+    generated_at: str | None = None
+    seconds: float | None = None       # time it took to compute (before caching)
+
+
+class AdvisorTeams(BaseModel):
+    default_team_id: str
+    teams: list[TeamRef]
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    team_id: str
+    message: str = Field(min_length=1, max_length=1000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+
+
+class ToolUse(BaseModel):
+    name: str
+    args: dict
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    tools_used: list[ToolUse]
+    provider: str
+    model: str

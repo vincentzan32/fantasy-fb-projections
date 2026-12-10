@@ -8,6 +8,7 @@ Sleeper's API is public (league ID only). Private ESPN leagues also need the `es
 `SWID` cookies from a logged-in browser (see README).
 """
 
+import logging
 import re
 import time
 
@@ -15,6 +16,8 @@ import pandas as pd
 
 from ffproj.config import ALL_POSITIONS, Settings, get_settings
 from ffproj.simulate.league import DEFAULT_SLOTS, League, Matchup, Team
+
+log = logging.getLogger(__name__)
 
 # ESPN lineup-slot label -> our slot name. Bench / IR slots are ignored.
 ESPN_SLOT_MAP = {
@@ -192,43 +195,59 @@ def sleeper_playoff_weeks(league: dict) -> list[int]:
 
 def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
                         matchups: dict[int, list[dict]], nfl_week: int,
-                        players: pd.DataFrame) -> tuple[League, list[dict]]:
+                        players: pd.DataFrame, directory_gsis: dict[str, str] | None = None,
+                        ) -> tuple[League, list[dict]]:
     """Convert raw Sleeper API JSON into our League. Pure function (no network).
 
     `matchups` maps week -> the /matchups/{week} response for every week we need:
     remaining regular-season weeks (teams sharing a `matchup_id` play each other) and
     completed playoff weeks (their `points` become actual scores in the bracket sim).
+    `directory_gsis` (Sleeper id -> gsis id, from Sleeper's player directory) is a fallback
+    for players the nflverse roster data has no Sleeper id for.
     """
     by_sleeper = {str(s): g for s, g in zip(players["sleeper_id"], players["gsis_id"],
                                             strict=True)
                   if s is not None and not pd.isna(s)}
     gsis_pos = dict(zip(players["gsis_id"], players["position"], strict=True))
-    owner_names = {u["user_id"]: (u.get("metadata") or {}).get("team_name")
-                   or u.get("display_name") or "Team" for u in users}
+    fallback = directory_gsis or {}
+
+    def to_gsis(sid) -> str | None:
+        g = by_sleeper.get(str(sid)) or fallback.get(str(sid))
+        return g if g in gsis_pos else None
+
+    users_by_id = {u["user_id"]: u for u in users}
     unmatched: list[dict] = []
     out_now: set[str] = set()
     teams = []
     for r in rosters:
         tid = str(r["roster_id"])
-        name = owner_names.get(r.get("owner_id"), f"Team {tid}")
-        reserve = set(r.get("reserve") or [])  # players in IR slots
-        pids = []
+        user = users_by_id.get(r.get("owner_id")) or {}
+        owner = user.get("display_name") or ""
+        name = (user.get("metadata") or {}).get("team_name") or owner or f"Team {tid}"
+        reserve = {str(x) for x in r.get("reserve") or []}  # players in IR slots
+        taxi = {str(x) for x in r.get("taxi") or []}
+        pids, reserve_ids = [], []
         for sid in r.get("players") or []:
             # Team defenses are in the players table too, keyed by Sleeper's team code ("DET").
-            gsis = by_sleeper.get(str(sid))
+            gsis = to_gsis(sid)
             if gsis is None:
                 unmatched.append({"team": name, "sleeper_id": str(sid)})
                 continue
             if gsis_pos.get(gsis) not in ALL_POSITIONS:
                 continue
             pids.append(gsis)
-            if sid in reserve:
+            if str(sid) in reserve:
                 out_now.add(gsis)
+                reserve_ids.append(gsis)
+        starters = [None if str(sid) == "0" else to_gsis(sid) for sid in r.get("starters") or []]
+        n_players = len(r.get("players") or [])
         st = r.get("settings") or {}
         pf = float(st.get("fpts", 0)) + float(st.get("fpts_decimal", 0)) / 100
         teams.append(Team(tid, name, pids, wins=int(st.get("wins", 0)),
                           losses=int(st.get("losses", 0)), ties=int(st.get("ties", 0)),
-                          points_for=round(pf, 2)))
+                          points_for=round(pf, 2), owner=owner, starters=starters,
+                          reserve=reserve_ids,
+                          roster_size=n_players - len(reserve) - len(taxi)))
 
     s = league.get("settings") or {}
     reg_end = int(s.get("playoff_week_start") or 15) - 1
@@ -247,9 +266,11 @@ def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
                 schedule.append(Matchup(week, *sorted(ids)))
 
     slots: dict[str, int] = {}
-    for pos in league.get("roster_positions") or []:
+    positions = league.get("roster_positions") or []
+    for pos in positions:
         if pos in SLEEPER_SLOTS:
             slots[pos] = slots.get(pos, 0) + 1
+    deadline = s.get("trade_deadline")
 
     lg = League(
         name=league.get("name", "Sleeper league"), season=int(league.get("season", 0)),
@@ -257,6 +278,12 @@ def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
         playoff_teams=int(s.get("playoff_teams") or 4), teams=teams, schedule=schedule,
         slots=slots or dict(DEFAULT_SLOTS), tiebreaker="points_for", unavailable_now=out_now,
         playoff_weeks=playoff_weeks, actual_scores=actual,
+        starter_slots=[p for p in positions if p in SLEEPER_SLOTS],
+        bench_slots=sum(p == "BN" for p in positions) if positions else None,
+        ir_slots=int(s.get("reserve_slots") or 0),
+        ir_rules={k: v for k, v in s.items() if k.startswith("reserve_allow_")},
+        # Sleeper uses 99 for "no deadline".
+        trade_deadline=None if deadline in (None, 0, 99) else int(deadline),
     )
     scoring = league.get("scoring_settings") or {}
     rules = get_settings().scoring
@@ -287,7 +314,20 @@ def fetch_sleeper(league_id: str, players: pd.DataFrame) -> tuple[League, list[d
         weeks = list(range(max(1, nfl_week), reg_end + 1))
         weeks += [w for w in sleeper_playoff_weeks(league) if w < nfl_week]  # finished rounds
         matchups = {w: get(f"/league/{league_id}/matchups/{w}") or [] for w in weeks}
-    return league_from_sleeper(league, rosters, users, matchups, nfl_week, players)
+    return league_from_sleeper(league, rosters, users, matchups, nfl_week, players,
+                               directory_gsis=_directory_gsis())
+
+
+def _directory_gsis() -> dict[str, str]:
+    """Sleeper id -> gsis id from the cached Sleeper directory ({} if it can't be loaded)."""
+    from ffproj.ingest.sleeper_players import load_directory
+    try:
+        d = load_directory()
+    except Exception as e:  # the league still loads, just without the fallback
+        log.warning("Sleeper directory unavailable (%s); skipping the id fallback", e)
+        return {}
+    d = d[d["gsis_id"].notna()]
+    return dict(zip(d["sleeper_id"], d["gsis_id"], strict=True))
 
 
 # ----------------------------------------------------------------------------- dispatch

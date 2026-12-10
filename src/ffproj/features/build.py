@@ -107,8 +107,57 @@ def _game_context(targets: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     df["rest_days"] = np.where(home, df["home_rest"], df["away_rest"])
     df["opp_rest_days"] = np.where(home, df["away_rest"], df["home_rest"])
     df["is_dome"] = df["roof"].isin(["dome", "closed"]).astype(int)
+    df = _fill_missing_lines(df, games)
     return df.drop(columns=["home_team", "away_team", "home_rest", "away_rest", "spread_line",
                             "roof"])
+
+
+def _team_implied_history(games: pd.DataFrame) -> pd.DataFrame:
+    """Each team's average Vegas implied total over its games so far that season (only
+    games that have lines), one row per team-game."""
+    g = games.dropna(subset=["spread_line", "total_line"])
+    sides = [pd.DataFrame({"season": g["season"], "week": g["week"], "team": g[team],
+                           "implied": g["total_line"] / 2 + sign * g["spread_line"] / 2})
+             for team, sign in (("home_team", 1), ("away_team", -1))]
+    t = pd.concat(sides).sort_values(["season", "team", "week"])
+    t["avg_implied"] = t.groupby(["season", "team"])["implied"].transform(
+        lambda x: x.expanding().mean())
+    t["week"] = t["week"].astype("int64")
+    return t[["season", "team", "week", "avg_implied"]].sort_values("week")
+
+
+def _fill_missing_lines(df: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
+    """Fill Vegas lines for games that don't have them yet.
+
+    Sportsbooks post lines about a week ahead, so rest-of-season projections (weeks 2+ out)
+    had no spread or total. The model was trained on games that all had lines, so it read
+    "missing" as a bad sign and projected those weeks about 25% lower across the board.
+    A missing line becomes each team's average implied total from its earlier games that
+    season (an offense's usual scoring expectation), combined into a total and spread the
+    same way real lines are. Only earlier weeks are used, so nothing leaks.
+    """
+    missing = df["total_line"].isna() | df["team_spread"].isna()
+    if not missing.any():
+        return df
+    hist = _team_implied_history(games)
+    rows = df.loc[missing, ["season", "week", "team", "opponent"]].copy()
+    rows["_row"] = rows.index
+    rows["week"] = rows["week"].astype("int64")
+    rows = rows.sort_values("week")
+    own = pd.merge_asof(rows, hist, on="week", by=["season", "team"],
+                        allow_exact_matches=False)
+    opp = pd.merge_asof(rows, hist.rename(columns={"team": "opponent"}), on="week",
+                        by=["season", "opponent"], allow_exact_matches=False)
+    it = own.set_index("_row")["avg_implied"]
+    oit = opp.set_index("_row")["avg_implied"]
+    ok = it.notna() & oit.reindex(it.index).notna()
+    idx = it.index[ok]
+    it, oit = it[idx], oit.reindex(idx)
+    df.loc[idx, "implied_team_total"] = it
+    df.loc[idx, "opp_implied_total"] = oit
+    df.loc[idx, "total_line"] = it + oit
+    df.loc[idx, "team_spread"] = it - oit
+    return df
 
 
 def build_features(targets: pd.DataFrame, history: pd.DataFrame, games: pd.DataFrame,

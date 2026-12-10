@@ -3,6 +3,7 @@ import { api } from './api'
 import { TooltipProvider } from './components/Tooltip'
 import { Logo, ThemeToggle } from './components/ui'
 import { useAsync } from './hooks'
+import Advisor from './pages/Advisor'
 import Player from './pages/Player'
 import Playoffs from './pages/Playoffs'
 import Rankings from './pages/Rankings'
@@ -15,6 +16,7 @@ const NAV = [
   ['/start-sit', 'Start / Sit'],
   ['/trade', 'Trade'],
   ['/playoffs', 'Playoffs'],
+  ['/advisor', 'Advisor'],
 ] as const
 
 export default function App() {
@@ -58,6 +60,7 @@ export default function App() {
             <Route path="/start-sit" element={<StartSit />} />
             <Route path="/trade" element={<Trade />} />
             <Route path="/playoffs" element={<Playoffs />} />
+            <Route path="/advisor" element={<Advisor />} />
           </Routes>
         </div>
       </main>
