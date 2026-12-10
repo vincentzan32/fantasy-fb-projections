@@ -143,6 +143,20 @@ class LeagueInfo(BaseModel):
     notes: list[str] = []
 
 
+class OwnerTeam(BaseModel):
+    team_id: str
+    name: str
+    owner: str | None = None
+
+
+class Owners(BaseModel):
+    """Who rosters whom, for labelling players across the app."""
+    league: str
+    my_team_id: str | None        # the team MY_TEAM names (first team if unset)
+    teams: list[OwnerTeam]
+    owners: dict[str, str]        # player_id -> team_id (free agents are absent)
+
+
 class Meta(BaseModel):
     season: int
     next_week: int

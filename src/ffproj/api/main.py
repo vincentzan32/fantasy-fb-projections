@@ -143,6 +143,17 @@ def league_info(svc: Service = Depends(get_service)):
             "unmatched_players": unmatched, "notes": league.notes}
 
 
+@app.get("/league/owners", response_model=schemas.Owners)
+def league_owners(svc: Service = Depends(get_service)):
+    """Player -> fantasy team for every rostered player (IR included), plus which team is
+    yours. Small and cached with the league, so any page can label players by owner."""
+    league, _ = _league_or_503(svc)
+    return {"league": league.name, "my_team_id": svc.default_team(league),
+            "teams": [{"team_id": t.team_id, "name": t.name, "owner": t.owner or None}
+                      for t in league.teams],
+            "owners": {pid: t.team_id for t in league.teams for pid in t.player_ids}}
+
+
 @app.get("/league/playoff-odds", response_model=schemas.PlayoffOdds)
 def playoff_odds(n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
                  svc: Service = Depends(get_service)):

@@ -130,6 +130,16 @@ def test_league_odds_and_trade(client):
     assert bad.status_code == 400
 
 
+def test_league_owners_maps_every_rostered_player(advisor_client):
+    r = advisor_client.get("/league/owners").json()
+    assert r["my_team_id"] == "T2"  # MY_TEAM, matched on the manager's name
+    assert {t["team_id"] for t in r["teams"]} == {"T0", "T1", "T2", "T3"}
+    lg = AdvisorFakeService().league()[0]
+    for t in lg.teams:
+        assert all(r["owners"][p] == t.team_id for p in t.player_ids)  # IR players too
+    assert ta.INJURED_FA[0] not in r["owners"]  # free agents are absent
+
+
 # ----------------------------------------------------------------- advisor
 class AdvisorFakeService(Service):
     """The advisor unit tests' 4-team league (bench, IR slot, free agents, an injured
