@@ -45,7 +45,7 @@ export default function Trade() {
   return (
     <div>
       <PageTitle title="Trade evaluator"
-        sub={`Simulates the rest of the regular season (weeks ${league.data.current_week}–${league.data.regular_season_weeks}) before and after the trade, with the same random draws in both worlds.`} />
+        sub="Simulates the rest of the season, playoffs included, before and after the trade, with the same random draws in both worlds." />
       {league.data.notes.map((n) => (
         <p key={n} className="card mb-3 px-4 py-2 text-sm" role="note">Note: {n}</p>
       ))}
@@ -118,7 +118,14 @@ function SideResult({ side }: { side: TradeSide }) {
   return (
     <div className="card p-5">
       <h3 className="font-semibold">{side.name}</h3>
-      <dl className="mt-3 grid grid-cols-2 gap-4 text-sm">
+      <dl className={`mt-3 grid gap-4 text-sm ${side.champion_prob_after != null ? 'grid-cols-3' : 'grid-cols-2'}`}>
+        {side.champion_prob_after != null && side.champion_prob_before != null && (
+          <div>
+            <dt className="muted text-xs">Title odds</dt>
+            <dd className="mt-1 text-2xl font-semibold">{pct(side.champion_prob_after, 1)}</dd>
+            <dd className="text-xs"><Delta value={side.champion_prob_after - side.champion_prob_before} fmt={(v) => `${(v * 100).toFixed(1)} pts`} /> <span className="muted">from {pct(side.champion_prob_before, 1)}</span></dd>
+          </div>
+        )}
         <div>
           <dt className="muted text-xs">Playoff odds</dt>
           <dd className="mt-1 text-2xl font-semibold">{pct(side.playoff_prob_after)}</dd>
