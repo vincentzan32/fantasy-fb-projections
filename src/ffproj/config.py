@@ -12,8 +12,11 @@ RAW_DIR = DATA_DIR / "raw"
 ARTIFACTS_DIR = DATA_DIR / "artifacts"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 
-# Fantasy-relevant positions. Everything else is dropped at ingest.
+# Offensive skill positions: scored from box-score stats, projected by the main model.
 POSITIONS = ("QB", "RB", "WR", "TE")
+# Kickers and team defenses: their own scoring and their own (smaller) model.
+SPECIAL_POSITIONS = ("K", "DEF")
+ALL_POSITIONS = POSITIONS + SPECIAL_POSITIONS
 
 HISTORY_SEASONS = list(range(2018, 2026))  # 2018-2025: complete seasons for training/backtest
 
@@ -35,6 +38,28 @@ class ScoringRules(BaseModel):
     fumbles_lost: float = -2.0  # applied to rushing + receiving + sack fumbles lost
     special_teams_tds: float = 6.0
     fumble_recovery_tds: float = 6.0  # offensive player recovers a fumble for a TD
+
+    # Kickers (Sleeper defaults). A blocked kick counts as a miss.
+    fg_made_0_39: float = 3.0
+    fg_made_40_49: float = 4.0
+    fg_made_50_59: float = 5.0
+    fg_made_60_plus: float = 6.0
+    fg_missed: float = -1.0
+    pat_made: float = 1.0
+    pat_missed: float = -1.0
+
+    # Team defense / special teams (Sleeper defaults).
+    def_sacks: float = 1.0
+    def_interceptions: float = 2.0
+    def_fumble_recoveries: float = 2.0
+    def_fumbles_forced: float = 1.0
+    def_tds: float = 6.0             # defensive and return touchdowns
+    def_safeties: float = 2.0
+    def_blocked_kicks: float = 2.0
+    # Points-allowed tiers: (most points allowed in the tier, fantasy points). 35+ is the rest.
+    def_points_allowed_tiers: tuple = ((0, 10.0), (6, 7.0), (13, 4.0), (20, 1.0), (27, 0.0),
+                                       (34, -1.0))
+    def_points_allowed_35_plus: float = -4.0
 
 
 # The league's actual scoring (Sleeper "2026 Fantasy Full PPR"): standard full PPR except

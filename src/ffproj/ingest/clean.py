@@ -6,7 +6,11 @@ No I/O here, so every function is easy to unit test with small hand-built frames
 import pandas as pd
 
 from ffproj.config import POSITIONS, ScoringRules
-from ffproj.ingest.scoring import compute_fantasy_points
+from ffproj.ingest.scoring import (
+    compute_defense_points,
+    compute_fantasy_points,
+    compute_kicker_points,
+)
 
 PLAYER_WEEK_STAT_COLUMNS = [
     "completions", "attempts", "passing_yards", "passing_tds", "passing_interceptions",
@@ -19,6 +23,39 @@ PLAYER_WEEK_STAT_COLUMNS = [
     "receiving_epa", "target_share", "air_yards_share", "wopr",
     "special_teams_tds", "fumble_recovery_tds",
 ]
+
+# Kicking columns kept as-is from nflverse, enough to recompute kicker points from the table.
+KICK_STAT_COLUMNS = [
+    "fg_att", "fg_made_0_19", "fg_made_20_29", "fg_made_30_39", "fg_made_40_49",
+    "fg_made_50_59", "fg_made_60_", "fg_missed", "fg_blocked",
+    "pat_att", "pat_made", "pat_missed", "pat_blocked",
+]
+# Team-defense columns, each summed over a team's players in one game (see
+# clean_defense_weeks), plus the opponent's final score.
+DEF_STAT_COLUMNS = [
+    "def_sacks", "def_interceptions", "def_fumble_recoveries", "def_fumbles_forced",
+    "def_tds", "def_safeties", "def_blocked_kicks", "def_points_allowed",
+]
+
+# nflverse uses today's team codes in player stats but the code of the day in schedules
+# (the Raiders are OAK in 2018-19). Normalise so both sides of a join agree.
+TEAM_CODE_FIXES = {"OAK": "LV", "SD": "LAC", "STL": "LA"}
+
+TEAM_NAMES = {
+    "ARI": "Arizona Cardinals", "ATL": "Atlanta Falcons", "BAL": "Baltimore Ravens",
+    "BUF": "Buffalo Bills", "CAR": "Carolina Panthers", "CHI": "Chicago Bears",
+    "CIN": "Cincinnati Bengals", "CLE": "Cleveland Browns", "DAL": "Dallas Cowboys",
+    "DEN": "Denver Broncos", "DET": "Detroit Lions", "GB": "Green Bay Packers",
+    "HOU": "Houston Texans", "IND": "Indianapolis Colts", "JAX": "Jacksonville Jaguars",
+    "KC": "Kansas City Chiefs", "LA": "Los Angeles Rams", "LAC": "Los Angeles Chargers",
+    "LV": "Las Vegas Raiders", "MIA": "Miami Dolphins", "MIN": "Minnesota Vikings",
+    "NE": "New England Patriots", "NO": "New Orleans Saints", "NYG": "New York Giants",
+    "NYJ": "New York Jets", "PHI": "Philadelphia Eagles", "PIT": "Pittsburgh Steelers",
+    "SEA": "Seattle Seahawks", "SF": "San Francisco 49ers", "TB": "Tampa Bay Buccaneers",
+    "TEN": "Tennessee Titans", "WAS": "Washington Commanders",
+}
+# Sleeper identifies a team defense by its abbreviation, which differs from nflverse's here.
+SLEEPER_TEAM_CODES = {"LA": "LAR"}
 
 
 def clean_player_weeks(raw: pd.DataFrame, rules: ScoringRules | None = None) -> pd.DataFrame:
@@ -37,6 +74,93 @@ def clean_player_weeks(raw: pd.DataFrame, rules: ScoringRules | None = None) -> 
     # reindex (not df[keep]) so a stat column missing upstream becomes NaN instead of crashing
     df = df.reindex(columns=keep)
     return df.drop_duplicates(subset=["player_id", "season", "week", "season_type"], keep="last")
+
+
+def clean_kicker_weeks(raw: pd.DataFrame, rules: ScoringRules | None = None) -> pd.DataFrame:
+    """One row per kicker-game, same key as clean_player_weeks, with kicker points."""
+    df = raw[raw["position"] == "K"].copy()
+    df = df.drop(columns=["player_name"], errors="ignore").rename(columns={
+        "player_display_name": "player_name", "opponent_team": "opponent"})
+    df["fantasy_points_ppr"] = compute_kicker_points(df, rules)
+    keep = ["player_id", "player_name", "position", "season", "week", "season_type", "game_id",
+            "team", "opponent", *KICK_STAT_COLUMNS, "fantasy_points_ppr"]
+    df = df.reindex(columns=keep)
+    return df.drop_duplicates(subset=["player_id", "season", "week", "season_type"], keep="last")
+
+
+def clean_defense_weeks(raw: pd.DataFrame, games: pd.DataFrame,
+                        rules: ScoringRules | None = None) -> pd.DataFrame:
+    """One row per team defense per completed game. `player_id` is the team code ("DET").
+
+    Box-score defensive stats are summed over the team's players (defenders make the sacks
+    and interceptions; returners score the return TDs). Checked against Sleeper's own stat
+    counts, which this follows:
+    - Fumble-return TDs by defenders are in nflverse's `fumble_recovery_tds`, not `def_tds`.
+    - Team-level rows with no player (e.g. a safety from a penalty) don't score for the
+      defense.
+    - Points allowed is the opponent's score minus points scored while this defense was
+      off the field against the opponent's defense: its defensive TDs and all safeties.
+      Kick and punt return TDs still count as allowed.
+    """
+    played = games[games["home_score"].notna() & games["away_score"].notna()]
+    sides = []
+    for team, opp, opp_score in [("home_team", "away_team", "away_score"),
+                                 ("away_team", "home_team", "home_score")]:
+        side = played[["game_id", "season", "week", "game_type", team, opp, opp_score]]
+        sides.append(side.set_axis(["game_id", "season", "week", "game_type", "team",
+                                    "opponent", "opp_score"], axis=1))
+    df = pd.concat(sides, ignore_index=True)
+    df["season_type"] = (df["game_type"] == "REG").map({True: "REG", False: "POST"})
+
+    has_player = raw["position"].notna()
+    defender = has_player & ~raw["position"].isin(POSITIONS)
+
+    def col(name):
+        return raw[name].fillna(0) if name in raw.columns else 0
+    stats = pd.DataFrame({
+        "game_id": raw["game_id"],
+        "team": raw["team"].replace(TEAM_CODE_FIXES),
+        "def_sacks": col("def_sacks") * has_player,
+        "def_interceptions": col("def_interceptions") * has_player,
+        "def_fumble_recoveries": col("fumble_recovery_opp") * has_player,
+        "def_fumbles_forced": col("def_fumbles_forced") * has_player,
+        "defensive_tds": (col("def_tds") + col("fumble_recovery_tds") * defender) * has_player,
+        "return_tds": col("special_teams_tds") * has_player,
+        "def_safeties": col("def_safeties") * has_player,
+        "all_safeties": col("def_safeties"),
+        "def_blocked_kicks": (col("def_punt_blocks") + col("def_fg_blocks")
+                              + col("def_pat_blocks")) * has_player,
+    }).groupby(["game_id", "team"], as_index=False).sum()
+    stats["def_tds"] = stats["defensive_tds"] + stats["return_tds"]
+
+    df = df.merge(stats, on=["game_id", "team"], how="left")
+    helper_cols = ["defensive_tds", "return_tds", "all_safeties"]
+    stat_cols = [c for c in DEF_STAT_COLUMNS if c != "def_points_allowed"] + helper_cols
+    df[stat_cols] = df[stat_cols].fillna(0).astype(float)
+    # The opponent's defensive scoring, from the opponent's own row of the same game.
+    opp = df[["game_id", "team", "defensive_tds", "all_safeties"]].rename(columns={
+        "team": "opponent", "defensive_tds": "opp_def_tds", "all_safeties": "opp_safeties"})
+    df = df.merge(opp, on=["game_id", "opponent"], how="left")
+    df["def_points_allowed"] = (df["opp_score"] - 6 * df["opp_def_tds"].fillna(0)
+                                - 2 * df["opp_safeties"].fillna(0)).clip(lower=0).astype(float)
+    df["player_id"] = df["team"]
+    df["player_name"] = df["team"].map(TEAM_NAMES).fillna(df["team"]) + " D/ST"
+    df["position"] = "DEF"
+    df["fantasy_points_ppr"] = compute_defense_points(df, rules)
+    keep = ["player_id", "player_name", "position", "season", "week", "season_type", "game_id",
+            "team", "opponent", *DEF_STAT_COLUMNS, "fantasy_points_ppr"]
+    return df[keep].drop_duplicates(subset=["player_id", "season", "week", "season_type"],
+                                    keep="last")
+
+
+def defense_players() -> pd.DataFrame:
+    """Rows for the players table, one per team defense (gsis_id = team code)."""
+    return pd.DataFrame({
+        "gsis_id": list(TEAM_NAMES),
+        "name": [f"{n} D/ST" for n in TEAM_NAMES.values()],
+        "position": "DEF", "birth_date": None, "pfr_id": None, "espn_id": None,
+        "sleeper_id": [SLEEPER_TEAM_CODES.get(t, t) for t in TEAM_NAMES],
+    })
 
 
 def clean_players(directory: pd.DataFrame, rosters: pd.DataFrame,
@@ -72,8 +196,8 @@ def clean_players(directory: pd.DataFrame, rosters: pd.DataFrame,
 
 
 def clean_roster_weeks(raw: pd.DataFrame) -> pd.DataFrame:
-    """Weekly roster status (ACT, INA, RES, ...) per fantasy-position player."""
-    df = raw[raw["position"].isin(POSITIONS) & raw["gsis_id"].notna()]
+    """Weekly roster status (ACT, INA, RES, ...) per fantasy-position player and kicker."""
+    df = raw[raw["position"].isin([*POSITIONS, "K"]) & raw["gsis_id"].notna()]
     df = df.rename(columns={"gsis_id": "player_id"})
     df = df[["player_id", "season", "week", "game_type", "team", "position", "status"]]
     # A player traded mid-week can appear twice; keep the last listing.
@@ -104,6 +228,8 @@ def clean_games(raw: pd.DataFrame) -> pd.DataFrame:
     nflverse `spread_line` is from the home team's perspective: positive = home favored.
     """
     df = raw.rename(columns={"gameday": "game_date"})
+    df = df.assign(home_team=df["home_team"].replace(TEAM_CODE_FIXES),
+                   away_team=df["away_team"].replace(TEAM_CODE_FIXES))
     df = df[["game_id", "season", "week", "game_type", "game_date", "gametime", "home_team",
              "away_team", "home_score", "away_score", "home_rest", "away_rest", "spread_line",
              "total_line", "div_game", "roof"]].copy()
