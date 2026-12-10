@@ -88,7 +88,8 @@ def test_sleeper_conversion():
 
     players = PLAYERS.assign(sleeper_id=["4984", "7547", "9509", "17", "DET"])
     league = {"name": "Sleeper Test", "season": "2026",
-              "settings": {"playoff_week_start": 15, "playoff_teams": 4},
+              "settings": {"playoff_week_start": 15, "playoff_teams": 4, "reserve_slots": 2,
+                           "trade_deadline": 13, "reserve_allow_out": 1},
               "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "SUPER_FLEX",
                                    "K", "DEF", "BN", "BN", "IR"],
               "scoring_settings": {"rec": 0.5, "pass_td": 4.0, "pass_int": -1.0}}
@@ -114,6 +115,12 @@ def test_sleeper_conversion():
     assert lg.slots == {"QB": 1, "RB": 2, "WR": 2, "TE": 1, "FLEX": 1, "SUPER_FLEX": 1,
                         "K": 1, "DEF": 1}
     assert lg.regular_season_weeks == 14 and lg.remaining_weeks == [14]
+    # Roster state and rules for the advisor.
+    assert a.owner == "vince" and b.owner == "bob"
+    assert a.reserve == ["g-wr"]
+    assert a.roster_size == 3  # 4 players, 1 in an IR slot (the unmatched one still counts)
+    assert lg.ir_slots == 2 and lg.bench_slots == 2 and lg.max_active == 12  # 10 starters + 2 BN
+    assert lg.trade_deadline == 13 and not lg.trades_open
     # pass_int=-1 matches the configured league scoring, so only the half-PPR is flagged
     assert lg.notes == ["League scores rec=0.5 but projections assume 1.0"]
 
@@ -127,3 +134,24 @@ def test_demo_league_without_kickers_still_terminates():
             for pos in ("QB", "RB", "WR", "TE") for i in range(60)]
     league = demo_league({14: pd.DataFrame(rows)}, 2026)
     assert all(len(t.player_ids) == 14 for t in league.teams)
+
+
+def test_sleeper_starters_and_directory_fallback():
+    """Starters keep slot order ("0" = empty); unknown Sleeper ids fall back to the
+    directory's gsis id when that player is in our table."""
+    from ffproj.ingest.league import league_from_sleeper
+
+    players = PLAYERS.assign(sleeper_id=["4984", None, "9509", "17", "DET"])
+    league = {"name": "L", "season": "2026", "settings": {"playoff_week_start": 15},
+              "roster_positions": ["QB", "WR", "FLEX", "DEF", "BN"]}
+    rosters = [{"roster_id": 1, "owner_id": "u1", "players": ["4984", "7547", "DET", "555"],
+                "starters": ["4984", "7547", "0", "DET"], "settings": {}}]
+    users = [{"user_id": "u1", "display_name": "vince"}]
+    lg, unmatched = league_from_sleeper(league, rosters, users, {}, 14, players,
+                                        directory_gsis={"7547": "g-wr", "555": "not-ours"})
+    t = lg.team("1")
+    assert t.player_ids == ["g-qb", "g-wr", "DET"]          # 7547 matched via the directory
+    assert t.starters == ["g-qb", "g-wr", None, "DET"]       # empty FLEX slot
+    assert unmatched == [{"team": "vince", "sleeper_id": "555"}]  # gsis not in our table
+    assert lg.starter_slots == ["QB", "WR", "FLEX", "DEF"]
+    assert lg.trade_deadline is None and lg.trades_open
