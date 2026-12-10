@@ -35,7 +35,7 @@ def synthetic_league(seasons=(2022, 2023), weeks=6, seed=0):
                 for team, opp in [(home, away), (away, home)]:
                     for pos in POSITIONS:
                         r = {c: float(rng.integers(0, 10)) for c in ROLL_STATS
-                             if c not in ("td_total", "offense_pct")}
+                             if c not in ("td_total", "offense_pct", "fantasy_points")}
                         pid = team if pos == "DEF" else f"{team}-{pos}"
                         r.update(player_id=pid, position=pos, season=season,
                                  week=week, season_type="REG", game_id=gid, team=team,
@@ -67,7 +67,7 @@ def test_no_leakage_features_ignore_week_n_and_later(cut_season, cut_week):
     future = t >= cut
     pw2, snaps2 = pw.copy(), snaps.copy()
     rng = np.random.default_rng(99)
-    num_cols = [c for c in ROLL_STATS if c in pw2]  # includes fantasy_points_ppr
+    num_cols = [c for c in ROLL_STATS if c in pw2] + ["fantasy_points_ppr"]
     pw2.loc[future, num_cols] = rng.uniform(50, 100, (future.sum(), len(num_cols)))
     snaps2.loc[future.to_numpy(), "offense_pct"] = 0.01
     pert = _features(pw2, snaps2, games, players)
@@ -84,8 +84,8 @@ def test_no_leakage_features_ignore_week_n_and_later(cut_season, cut_week):
     # Sanity: the perturbation really does change later weeks (so the test isn't vacuous).
     later = (base.season * 100 + base.week) > cut
     if later.any():
-        assert not np.allclose(base.loc[later, "roll3_fantasy_points_ppr"].sort_index(),
-                               pert.loc[later, "roll3_fantasy_points_ppr"].sort_index())
+        assert not np.allclose(base.loc[later, "roll3_fantasy_points"].sort_index(),
+                               pert.loc[later, "roll3_fantasy_points"].sort_index())
 
 
 def test_rolling_values_hand_checked():
@@ -95,8 +95,8 @@ def test_rolling_values_hand_checked():
     pts = p["fantasy_points_ppr"].to_numpy()
     row = f[(f.player_id == "AAA-WR") & (f.season == 2022) & (f.week == 5)].iloc[0]
     # week 5 sees weeks 1-4 only
-    assert row["roll3_fantasy_points_ppr"] == pytest.approx(pts[1:4].mean())
-    assert row["std_fantasy_points_ppr"] == pytest.approx(pts[0:4].mean())
+    assert row["roll3_fantasy_points"] == pytest.approx(pts[1:4].mean())
+    assert row["std_fantasy_points"] == pytest.approx(pts[0:4].mean())
     assert row["games_season"] == 4
 
 
@@ -105,13 +105,13 @@ def test_week1_has_no_season_to_date_but_has_prior_season():
     f = _features(pw, snaps, games, players)
     row = f[(f.player_id == "AAA-WR") & (f.season == 2023) & (f.week == 1)].iloc[0]
     prev = pw[(pw.player_id == "AAA-WR") & (pw.season == 2022)]["fantasy_points_ppr"]
-    assert np.isnan(row["std_fantasy_points_ppr"])
+    assert np.isnan(row["std_fantasy_points"])
     assert row["games_season"] == 0
     assert row["prev_season_ppg"] == pytest.approx(prev.mean())
-    assert not np.isnan(row["roll3_fantasy_points_ppr"])  # last-3 spans the season boundary
+    assert not np.isnan(row["roll3_fantasy_points"])  # last-3 spans the season boundary
     # very first game ever: no history at all
     first = f[(f.player_id == "AAA-WR") & (f.season == 2022) & (f.week == 1)].iloc[0]
-    assert np.isnan(first["roll3_fantasy_points_ppr"]) and first["games_career"] == 0
+    assert np.isnan(first["roll3_fantasy_points"]) and first["games_career"] == 0
 
 
 def test_defense_points_allowed_uses_prior_games_only():
@@ -178,8 +178,8 @@ def test_inference_rows_match_training_features():
 
 
 def test_baselines_fall_back_consistently():
-    df = pd.DataFrame({"roll3_fantasy_points_ppr": [10.0, np.nan, np.nan],
-                       "std_fantasy_points_ppr": [12.0, np.nan, np.nan],
+    df = pd.DataFrame({"roll3_fantasy_points": [10.0, np.nan, np.nan],
+                       "std_fantasy_points": [12.0, np.nan, np.nan],
                        "prev_season_ppg": [8.0, 9.0, np.nan]})
     assert last3_baseline(df).tolist() == [10.0, 9.0, 0.0]
     assert season_avg_baseline(df).tolist() == [12.0, 9.0, 0.0]
@@ -244,3 +244,42 @@ def test_inference_prefers_newest_team_after_a_trade():
     rosters.loc[traded, "team"] = "BBB"  # traded to BBB in week 4
     up = inference_targets(2023, 5, rosters, games, players).set_index("player_id")
     assert up.loc["AAA-WR", "team"] == "BBB"
+
+
+def test_points_in_each_scoring_format():
+    from ffproj.features.build import points_in_format
+    pw = pd.DataFrame({"fantasy_points_ppr": [20.0, 8.0, 10.0],
+                       "receptions": [6.0, np.nan, 0.0]})  # NaN: a kicker or defense
+    assert points_in_format(pw, "ppr").tolist() == [20.0, 8.0, 10.0]
+    assert points_in_format(pw, "half").tolist() == [17.0, 8.0, 10.0]
+    assert points_in_format(pw, "std").tolist() == [14.0, 8.0, 10.0]
+
+
+def test_features_follow_the_scoring_format():
+    """Half-PPR features are full-PPR ones minus half a point per catch, label included;
+    a kicker's or defense's features are the same in every format."""
+    pw, snaps, games, players = synthetic_league()
+    feats = {}
+    for fmt in ("ppr", "half"):
+        h = prepare_history(pw, snaps, fmt)
+        feats[fmt] = build_features(training_targets(h), h, games, players).set_index(
+            ["player_id", "season", "week"]).sort_index()
+    ppr, half = feats["ppr"], feats["half"]
+    np.testing.assert_allclose(half["fantasy_points"],
+                               ppr["fantasy_points"] - 0.5 * pw.set_index(
+                                   ["player_id", "season", "week"]).sort_index()["receptions"])
+    ok = ppr["roll3_fantasy_points"].notna()
+    np.testing.assert_allclose(half.loc[ok, "roll3_fantasy_points"],
+                               ppr.loc[ok, "roll3_fantasy_points"]
+                               - 0.5 * ppr.loc[ok, "roll3_receptions"])
+    # synthetic K/DEF rows carry random receptions; real ones have none, so zero them here
+    pw0 = pw.assign(receptions=np.where(pw["position"].isin(["K", "DEF"]), 0.0,
+                                        pw["receptions"]))
+    f = {}
+    for fmt in ("ppr", "std"):
+        h = prepare_history(pw0, snaps, fmt)
+        f[fmt] = build_features(training_targets(h), h, games, players).set_index(
+            ["player_id", "season", "week"]).sort_index()
+    sp = f["ppr"]["position"].astype(str).isin(["K", "DEF"])
+    cols = [c for c in special_feature_columns(f["ppr"]) if c != "position"]
+    pd.testing.assert_frame_equal(f["ppr"].loc[sp, cols], f["std"].loc[sp, cols])
