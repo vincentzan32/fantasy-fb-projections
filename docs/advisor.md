@@ -10,12 +10,12 @@ Each item lands on its own branch, merged into `dev` with ruff and tests passing
 - [x] 1. Data: current starters, IR list, roster limits and trade deadline from Sleeper
 - [x] 2. Engine: faster lineups + simulator split into "draw scores" and "season from scores"
 - [x] 2. Engine: multi-team transfers (2- and 3-way trades, adds and drops)
-- [ ] 2. Advisor: start/sit vs current Sleeper starters
-- [ ] 2. Advisor: waiver adds/drops + K/DEF streaming
-- [ ] 2. Advisor: IR stashes
-- [ ] 2. Advisor: 2-team trades
-- [ ] 2. Advisor: 3-way trades
-- [ ] 2. Advisor: drafted trade messages
+- [x] 2. Advisor: start/sit vs current Sleeper starters
+- [x] 2. Advisor: waiver adds/drops + K/DEF streaming
+- [x] 2. Advisor: IR stashes
+- [x] 2. Advisor: 2-team trades
+- [x] 2. Advisor: 3-way trades
+- [x] 2. Advisor: drafted trade messages
 - [ ] 3. API: `GET /advisor/{team_id}` (cached) and `POST /advisor/chat`
 - [ ] 4. LLM: provider interface (Gemini, Claude, fake) with function calling and error handling
 - [ ] 5. Frontend: Advisor page (cards, copy buttons, chat panel)
@@ -66,6 +66,74 @@ Each item lands on its own branch, merged into `dev` with ruff and tests passing
 - **Common random numbers.** Every scenario uses the same draws for the same player, so a
   1-point difference between "before" and "after" is the move, not simulation noise. This
   is what makes small odds changes meaningful at a few thousand simulations.
+
+### Advisor engine (`src/ffproj/advisor/`)
+
+Pure functions over one `AdvisorContext` (league, masked projections, player info, free
+agents, recent form). No database or network inside, so the unit tests build a 4-team league
+by hand. One call, `report.advise(ctx)`, returns everything as JSON-ready dicts in about 6 s
+for the real league at 20,000 simulations.
+
+- **Unavailable players are removed from the projections**, not just flagged: Sleeper
+  Out/IR/PUP/Sus/NA/DNR/COV players miss the current week, IR/PUP/NFI players (no return
+  date) miss every week, and IR-slot players miss the current week. A removed player scores
+  zero and is never started, so every recommendation sees the same reality.
+- **Scenario evaluator (`sim.py`).** Each player's draws come from a generator seeded by
+  `(seed, crc32(player), week)`. So a player scores the same in every scenario, adding a free
+  agent doesn't shift anyone else's draws, and a scenario copy (the IR "if he returns" book)
+  shares the baseline exactly. Team scores are cached by roster (a frozenset), so a trade
+  re-scores only the teams it touches. `season_odds` turns scores into playoff and title
+  odds; deltas below about 0.1 pp are noise.
+- **Screen, then simulate.** Simulating every option (437 free agents x 17 room options, or
+  1,400 trade pairs) is too slow, so candidates are screened with expected lineup points
+  (sum of projected means of the best lineup each week, about 70 µs per roster-week), and
+  only the best 8 to 12 per section are simulated.
+- **Weeks are weighted by whether they can matter.** The first version's screen counted
+  week 14 like week 16, and its top trade ideas were "+5 points" moves that changed nothing:
+  my seed was locked, and seeds 1-2 have a first-round bye in week 15. The screen now
+  weights each playoff week by the simulated chance the team plays that week (from the
+  bracket, recorded by `season_odds` as `round_play_prob`), and regular-season weeks by how
+  unsettled the team's seed is. The final ranking always uses simulated title odds.
+- **Start/sit:** the best lineup by projection vs Sleeper's `starters`, paired into "start X
+  over Y" swaps (same-slot pairs first). Each swap gets its projected gain and the
+  head-to-head win probability with just that swap made, against the opponent's best
+  lineup. It also flags starters who won't play (bye, Out, IR) and Questionable/Doubtful
+  starters, since the model doesn't read injury news.
+- **Waivers:** for each free agent (top 15 per position by projected points), the best way
+  to make room: drop a player, use an open bench spot, or move an IR-eligible player to an
+  open IR slot. Ties prefer open spot, then IR, then the drop with the fewest projected
+  points. Positional need and byes come free with lineup-based value. The top 12 are
+  simulated and ranked by title odds, then playoff odds, then points, with at most two per
+  position since same-position adds are alternatives. **Streaming** lists K/DEF free agents
+  who beat my current one next week, using their opponent from the schedule.
+- **IR stashes** (only with an open IR slot): unrostered injured players the league lets
+  straight into IR, with at least 8 points a game when healthy. The value is explicitly a
+  scenario, "if he plays every playoff week", because return dates are unknown. It uses his
+  model projection if he has one, otherwise his per-game average (this season, or last
+  season if he played fewer than 3 games), rescaled to the model's level for that position
+  and week (`form_scale`), with a typical spread. It's paired with the drop needed when he's
+  activated. Players on my active roster who are IR-eligible get a "move to IR" card.
+- **2-team trades:** 1-for-1 pairs screened for complementary needs (my lineup up, theirs
+  not noticeably down); 2-for-2 built from the best 1-for-1 seeds; 2-for-1 adds one of my
+  spare bench players as a sweetener. Realism has two parts. Lineup math: their raw lineup
+  points drop at most 2, and their title and playoff odds at most 1 pp. Perceived value: a
+  team can't send away more than 125% (+2 pts) of the projected points it gets back
+  (`balanced`), since managers judge offers by player totals. Trades must raise my title
+  odds by at least 0.3 pp. Win-win trades (they gain too) rank first. Kickers and defenses
+  aren't traded, and a team that receives more players than it sends drops its weakest
+  bench player.
+- **3-way trades:** cycles (I send to B, B sends to C, C sends to me) over each team's 5 or 6
+  most tradeable players (high projected points, low loss to their own lineup), with the same
+  realism rules for both partners. Roster sizes never change.
+- **Messages** are templates, not LLM output, so the numbers are exactly the simulated
+  ones. The pitch is about the other manager's gain, never mine, and is honest when the
+  trade is about even for them. Nothing is ever sent.
+
+**Known issue found while building this:** projections for weeks without Vegas lines yet
+(16+) are about 25% lower across the board, because the model sees missing betting lines.
+Within a week every player is affected alike, but comparisons across weeks are skewed (a
+week-15 bye costs more than a week-16 bye). `form_scale` keeps IR-stash estimates on the
+same scale. Fixed in `fix/future-week-lines` (see below).
 
 ## Design and tradeoffs (continued)
 
