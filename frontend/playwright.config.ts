@@ -49,8 +49,9 @@ export default defineConfig({
       command: `"${python}" -m uvicorn ffproj.api.main:app --port ${ADVISOR_API}`,
       cwd: root,
       // Fewer sims than the real page (20,000): this checks the UI; the numbers are covered
-      // by tests/integration/test_live_advisor.py.
-      env: { LLM_PROVIDER: 'fake', ADVISOR_SIMS: '5000' },
+      // by tests/integration/test_live_advisor.py. Rate limits off: a full run makes more
+      // requests than one visitor would (they're tested in tests/test_ratelimit.py).
+      env: { LLM_PROVIDER: 'fake', ADVISOR_SIMS: '5000', RATE_LIMITS: 'false' },
       url: `http://localhost:${ADVISOR_API}/health`,
       reuseExistingServer: true,
       timeout: 60_000,

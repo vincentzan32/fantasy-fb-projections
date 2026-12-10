@@ -3,11 +3,11 @@
 import os
 
 import numpy as np
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from ffproj.advisor import llm
-from ffproj.api import schemas
+from ffproj.api import ratelimit, schemas
 from ffproj.api.service import NoProjections, Service, UnknownTeam
 from ffproj.config import FORMAT_LABELS
 from ffproj.db.session import get_engine
@@ -26,6 +26,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Every route except /health is on this router, which charges each request to the general
+# per-client budget (api/ratelimit.py). Routes that simulate, fetch a league or call the LLM
+# also charge their own budget. Health checks are never limited.
+router = APIRouter(dependencies=[ratelimit.limit("api")])
+ADVISOR_COST = 5  # compute units for a fresh Advisor report (~20,000 sims of everything)
 
 _service: Service | None = None
 
@@ -48,9 +53,13 @@ SCORING_Q = Query(None, pattern="^(ppr|half|std)$",
                   description="Scoring format: ppr, half or std (default ppr)")
 
 
-def _league_or_503(svc: Service, key: str | None = None):
+def _league_or_503(svc: Service, key: str | None, request: Request):
     """Load a league or answer with why not: 400 bad key, 403 private ESPN league,
-    404 no such league, 502 platform unreachable, 503 nothing configured."""
+    404 no such league, 429 too many new leagues, 502 platform unreachable, 503 nothing
+    configured. Only a league that has to be fetched from Sleeper/ESPN counts against the
+    caller's league budget."""
+    if not svc.league_cached(key):
+        ratelimit.check(request, "league")
     try:
         return svc.league(key)
     except LeagueError as e:
@@ -66,7 +75,7 @@ def health():
     return {"status": "ok"}
 
 
-@app.get("/meta", response_model=schemas.Meta)
+@router.get("/meta", response_model=schemas.Meta)
 def meta(svc: Service = Depends(get_service)):
     season, weeks, version, updated = svc.projection_status()
     return {"season": season or 0, "next_week": min(weeks) if weeks else 0,
@@ -75,7 +84,7 @@ def meta(svc: Service = Depends(get_service)):
             "default_league": default_league_key(), "scoring_formats": svc.scoring_formats()}
 
 
-@app.get("/players/search", response_model=list[schemas.PlayerHit])
+@router.get("/players/search", response_model=list[schemas.PlayerHit])
 def search_players(q: str = Query(min_length=2), week: int | None = None,
                    scoring: str | None = SCORING_Q, svc: Service = Depends(get_service)):
     """Search by any part of a name (case/punctuation-insensitive). `week` limits results to
@@ -83,7 +92,7 @@ def search_players(q: str = Query(min_length=2), week: int | None = None,
     return svc.search(q, week=week, scoring=scoring)
 
 
-@app.get("/projections", response_model=list[schemas.Projection])
+@router.get("/projections", response_model=list[schemas.Projection])
 def projections(week: int | None = None, position: str | None = None,
                 limit: int = Query(100, le=500), scoring: str | None = SCORING_Q,
                 svc: Service = Depends(get_service)):
@@ -97,7 +106,7 @@ def projections(week: int | None = None, position: str | None = None,
     return [svc.to_projection(pid, r, season, w) for pid, r in proj.iterrows()]
 
 
-@app.get("/players/{player_id}/projection", response_model=schemas.PlayerDetail)
+@router.get("/players/{player_id}/projection", response_model=schemas.PlayerDetail)
 def player_projection(player_id: str, week: int | None = None,
                       scoring: str | None = SCORING_Q, svc: Service = Depends(get_service)):
     try:
@@ -115,7 +124,7 @@ def player_projection(player_id: str, week: int | None = None,
             "recent": svc.recent_games(player_id, scoring=scoring)}
 
 
-@app.get("/startsit", response_model=schemas.StartSit)
+@router.get("/startsit", response_model=schemas.StartSit)
 def start_sit(a: str, b: str, week: int | None = None,
               n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
               scoring: str | None = SCORING_Q, svc: Service = Depends(get_service)):
@@ -133,9 +142,10 @@ def start_sit(a: str, b: str, week: int | None = None,
             "margin": r["margin"], "n_sims": n_sims}
 
 
-@app.get("/league", response_model=schemas.LeagueInfo)
-def league_info(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
-    league, unmatched = _league_or_503(svc, league_key)
+@router.get("/league", response_model=schemas.LeagueInfo)
+def league_info(request: Request, league_key: str | None = LEAGUE_Q,
+                svc: Service = Depends(get_service)):
+    league, unmatched = _league_or_503(svc, league_key, request)
     _, book = svc.book(league.scoring_format)
     nxt = book.get(league.current_week)
     players = svc.players().set_index("gsis_id")
@@ -166,11 +176,12 @@ def league_info(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_se
             "unmatched_players": unmatched, "notes": league.notes}
 
 
-@app.get("/league/owners", response_model=schemas.Owners)
-def league_owners(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
+@router.get("/league/owners", response_model=schemas.Owners)
+def league_owners(request: Request, league_key: str | None = LEAGUE_Q,
+                  svc: Service = Depends(get_service)):
     """Player -> fantasy team for every rostered player (IR included), plus which team is
     yours. Small and cached with the league, so any page can label players by owner."""
-    league, _ = _league_or_503(svc, league_key)
+    league, _ = _league_or_503(svc, league_key, request)
     return {"league": league.name, "key": league.key or default_league_key() or "",
             "platform": platform_of(league.key), "scoring_format": league.scoring_format,
             "my_team_id": svc.default_team(league),
@@ -179,10 +190,11 @@ def league_owners(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_
             "owners": {pid: t.team_id for t in league.teams for pid in t.player_ids}}
 
 
-@app.get("/league/playoff-odds", response_model=schemas.PlayoffOdds)
-def playoff_odds(n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
+@router.get("/league/playoff-odds", response_model=schemas.PlayoffOdds)
+def playoff_odds(request: Request, n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
                  league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
-    league, _ = _league_or_503(svc, league_key)
+    league, _ = _league_or_503(svc, league_key, request)
+    ratelimit.check(request, "compute", ratelimit.sims_cost(n_sims))
     _, book = svc.book(league.scoring_format)
     odds = sim.playoff_odds(league, book, n_sims=n_sims, seed=0)
     return {"league": league.name, "season": league.season,
@@ -192,9 +204,11 @@ def playoff_odds(n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
             "teams": odds.replace({np.nan: None}).to_dict(orient="records")}
 
 
-@app.post("/trade/evaluate", response_model=schemas.TradeResult)
-def trade_evaluate(req: schemas.TradeRequest, svc: Service = Depends(get_service)):
-    league, _ = _league_or_503(svc, req.league)
+@router.post("/trade/evaluate", response_model=schemas.TradeResult)
+def trade_evaluate(req: schemas.TradeRequest, request: Request,
+                   svc: Service = Depends(get_service)):
+    league, _ = _league_or_503(svc, req.league, request)
+    ratelimit.check(request, "compute", ratelimit.sims_cost(req.n_sims))
     _, book = svc.book(league.scoring_format)
     try:
         return sim.evaluate_trade(league, book, req.team_a, req.team_b, req.a_gives,
@@ -204,38 +218,45 @@ def trade_evaluate(req: schemas.TradeRequest, svc: Service = Depends(get_service
 
 
 # --------------------------------------------------------------------------- advisor
-@app.get("/advisor/teams", response_model=schemas.AdvisorTeams)
-def advisor_teams(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
+@router.get("/advisor/teams", response_model=schemas.AdvisorTeams)
+def advisor_teams(request: Request, league_key: str | None = LEAGUE_Q,
+                  svc: Service = Depends(get_service)):
     """Teams the advisor can analyze, and the one to open by default (MY_TEAM)."""
-    league, _ = _league_or_503(svc, league_key)
+    league, _ = _league_or_503(svc, league_key, request)
     return {"default_team_id": svc.default_team(league),
             "teams": [{"team_id": t.team_id, "name": t.name, "owner": t.owner or t.name}
                       for t in league.teams]}
 
 
-@app.get("/advisor/{team_id}", response_model=schemas.AdvisorReport)
-def advisor(team_id: str, league_key: str | None = LEAGUE_Q,
+@router.get("/advisor/{team_id}", response_model=schemas.AdvisorReport)
+def advisor(team_id: str, request: Request, league_key: str | None = LEAGUE_Q,
             svc: Service = Depends(get_service)):
     """Every recommendation for one team: start/sit, waiver adds/drops, K/DEF streaming,
     IR moves and stashes, and 2-team / 3-way trade ideas with drafted messages. All numbers
     come from the projections and the Monte Carlo simulator (no LLM). Cached per projection
-    batch and league state, so only the first request after a change is slow (~6 s)."""
-    _league_or_503(svc, league_key)
+    batch and league state, so only the first request after a change is slow (~6 s), and
+    only that one counts against the caller's simulation budget."""
+    _league_or_503(svc, league_key, request)
     try:
-        return svc.advice(team_id, league_key)
+        return svc.advice(team_id, league_key, before_compute=lambda: ratelimit.check(
+            request, "compute", ADVISOR_COST))
     except UnknownTeam as e:
         _not_found(e)
     except NoProjections as e:
         raise HTTPException(503, str(e)) from e
 
 
-@app.post("/advisor/chat", response_model=schemas.ChatResponse)
-def advisor_chat(req: schemas.ChatRequest, svc: Service = Depends(get_service)):
+@router.post("/advisor/chat", response_model=schemas.ChatResponse)
+def advisor_chat(req: schemas.ChatRequest, request: Request,
+                 svc: Service = Depends(get_service)):
     """Ask the Advisor a question. An LLM (Gemini by default) answers using the advisor's
     own numbers via tool calls; it never makes up stats. At most two LLM calls per question.
-    429 when the LLM is rate limited, 503 when no key is configured."""
-    _league_or_503(svc, req.league)
+    429 when the LLM is rate limited or the caller asked too much lately, 503 when no key
+    is configured."""
+    _league_or_503(svc, req.league, request)
     try:
+        svc.chat_provider()  # no key: 503 before spending the caller's chat budget
+        ratelimit.check(request, "chat")
         return svc.chat(req.team_id, req.message, [h.model_dump() for h in req.history],
                         league_key=req.league)
     except llm.LLMNotConfigured as e:
@@ -251,11 +272,17 @@ def advisor_chat(req: schemas.ChatRequest, svc: Service = Depends(get_service)):
 
 
 # --------------------------------------------------------------------------- connect
-@app.get("/connect/sleeper/{username}", response_model=schemas.SleeperLeagues)
-def connect_sleeper(username: str, season: int | None = Query(None, ge=2017, le=2100)):
+@router.get("/connect/sleeper/{username}", response_model=schemas.SleeperLeagues)
+def connect_sleeper(username: str, request: Request,
+                    season: int | None = Query(None, ge=2017, le=2100)):
     """A Sleeper user's NFL leagues for the season (Sleeper's API is public: no login).
-    Pick one and pass its key as ?league= to every league endpoint."""
+    Pick one and pass its key as ?league= to every league endpoint. Each lookup counts
+    against the caller's league budget, like loading a new league."""
+    ratelimit.check(request, "league")
     try:
         return sleeper_user_leagues(username, season)
     except LeagueError as e:
         raise HTTPException(status_code=e.status, detail=str(e)) from e
+
+
+app.include_router(router)  # last: it copies the routes defined above

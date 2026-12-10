@@ -53,7 +53,7 @@ async function main() {
   execSync(`npx vite build --outDir ${dist} --emptyOutDir`,
     { cwd: frontend, stdio: 'inherit', env: { ...process.env, VITE_API_URL: '' } })
   start(python, ['-m', 'uvicorn', 'ffproj.api.main:app', '--port', String(API)],
-    { cwd: root, env: { ...process.env, LEAGUE_PLATFORM: 'demo', LLM_PROVIDER: 'fake' } })
+    { cwd: root, env: { ...process.env, LEAGUE_PLATFORM: 'demo', LLM_PROVIDER: 'fake', RATE_LIMITS: 'false' } })
   start('npx', ['vite', 'preview', '--outDir', dist, '--port', String(WEB), '--strictPort'],
     { cwd: frontend, shell: true, env: { ...process.env, API_PROXY_TARGET: `http://localhost:${API}` } })
   await waitFor(`http://localhost:${API}/health`)
