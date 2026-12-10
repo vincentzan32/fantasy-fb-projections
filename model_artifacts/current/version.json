@@ -1,0 +1,6 @@
+{
+  "model_version": "lgbm-20261209",
+  "model_type": "global",
+  "trained_through": "2026 wk 13",
+  "test_mae": 4.369391713060417
+}
