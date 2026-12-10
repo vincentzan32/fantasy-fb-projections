@@ -48,27 +48,80 @@ def project_week(tables: Tables, season: int, week: int, model: ModelSet) -> pd.
     return pd.concat([out, preds], axis=1)
 
 
-def save_projections(engine: Engine, proj: pd.DataFrame, version: str) -> int:
-    qcols = [c for c in proj.columns if c.startswith("q")]
-    rows = pd.DataFrame({
-        "player_id": proj["player_id"], "season": proj["season"], "week": proj["week"],
-        "position": proj["position"], "model_version": version, "mean": proj["mean"],
-        "quantiles": [{c[1:]: round(float(r[c]), 3) for c in qcols}
-                      for _, r in proj.iterrows()],
-    })
-    with engine.begin() as conn:  # keep only the latest model's projections for this week
-        for season, week in rows[["season", "week"]].drop_duplicates().itertuples(index=False):
-            conn.execute(text("delete from projections where season=:s and week=:w "
-                              "and model_version != :v"), {"s": season, "w": week, "v": version})
+def project_weeks(tables: Tables, season: int, weeks: list[int],
+                  model: ModelSet) -> dict[int, pd.DataFrame]:
+    """Rest-of-season "book" for the simulator: {week: projections indexed by player_id}.
+
+    Every week uses form as of the first week in `weeks` (what we actually know today),
+    combined with that week's opponent, Vegas line and bye.
+    """
+    asof = (season, weeks[0])
+    book = {}
+    for w in weeks:
+        targets = inference_targets(season, w, tables.roster_weeks, tables.games,
+                                    tables.players)
+        if targets.empty:
+            book[w] = pd.DataFrame(columns=["position", "mean"])
+            continue
+        feats = build_features(targets, tables.history, tables.games, tables.players,
+                               asof=asof)
+        preds = model.predict(feats)
+        df = pd.concat([feats[["player_id", "player_name", "team", "opponent"]],
+                        feats["position"].astype(str), preds], axis=1)
+        book[w] = df.set_index("player_id")
+    return book
+
+
+def save_projections(engine: Engine, book: dict[int, pd.DataFrame], season: int,
+                     version: str) -> int:
+    """Store a projection book. Replaces any older model's rows for the same weeks."""
+    frames = []
+    for week, proj in book.items():
+        if proj.empty:
+            continue
+        qcols = [c for c in proj.columns if c.startswith("q")]
+        frames.append(pd.DataFrame({
+            "player_id": proj.index, "season": season, "week": week,
+            "position": proj["position"].to_numpy(), "team": proj["team"].to_numpy(),
+            "opponent": proj["opponent"].to_numpy(), "model_version": version,
+            "mean": proj["mean"].round(3).to_numpy(),
+            "quantiles": [{c[1:]: round(float(v), 3) for c, v in zip(qcols, row, strict=True)}
+                          for row in proj[qcols].to_numpy()],
+        }))
+    if not frames:
+        return 0
+    rows = pd.concat(frames, ignore_index=True)
+    with engine.begin() as conn:
+        conn.execute(text("delete from projections where season = :s and week = any(:w)"),
+                     {"s": season, "w": [int(w) for w in book]})
     return upsert_df(engine, Projection.__table__, rows,
                      ["player_id", "season", "week", "model_version"])
 
 
-def run(engine: Engine, season: int | None = None, week: int | None = None) -> pd.DataFrame:
+def run(engine: Engine, season: int | None = None, weeks: list[int] | None = None,
+        last_week: int = 18) -> dict[int, pd.DataFrame]:
+    """Project every remaining regular-season week (default) and store the results."""
     tables = load_tables(engine)
-    if season is None or week is None:
-        season, week = next_week(tables.games)
+    if season is None or weeks is None:
+        season, first = next_week(tables.games)
+        weeks = list(range(first, last_week + 1))
     model, version = load_production_model()
-    proj = project_week(tables, season, week, model)
-    save_projections(engine, proj, version)
-    return proj
+    book = project_weeks(tables, season, weeks, model)
+    save_projections(engine, book, season, version)
+    return book
+
+
+def load_book(engine: Engine, season: int, weeks: list[int]) -> dict[int, pd.DataFrame]:
+    """Read stored projections back into the simulator's book format."""
+    with engine.connect() as conn:
+        df = pd.read_sql(text(
+            "select p.player_id, p.week, p.position, p.team, p.opponent, p.mean, p.quantiles, "
+            "pl.name as player_name from projections p "
+            "left join players pl on pl.gsis_id = p.player_id "
+            "where p.season = :s and p.week = any(:w)"), conn,
+            params={"s": season, "w": [int(w) for w in weeks]})
+    q = pd.DataFrame(df["quantiles"].tolist(), index=df.index)
+    q.columns = [f"q{float(c):.2f}" for c in q.columns]
+    df = pd.concat([df.drop(columns="quantiles"), q], axis=1)
+    return {w: df[df["week"] == w].drop(columns="week").set_index("player_id")
+            for w in weeks}

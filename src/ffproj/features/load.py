@@ -1,6 +1,7 @@
 """Read the tables feature engineering needs from Postgres into DataFrames."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
 import pandas as pd
 from sqlalchemy import Engine
@@ -16,7 +17,7 @@ class Tables:
     players: pd.DataFrame
     roster_weeks: pd.DataFrame
 
-    @property
+    @cached_property
     def history(self) -> pd.DataFrame:
         return prepare_history(self.player_weeks, self.snaps)
 

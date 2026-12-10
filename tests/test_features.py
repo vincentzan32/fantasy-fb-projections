@@ -150,3 +150,18 @@ def test_baselines_fall_back_consistently():
                        "prev_season_ppg": [8.0, 9.0, np.nan]})
     assert last3_baseline(df).tolist() == [10.0, 9.0, 0.0]
     assert season_avg_baseline(df).tolist() == [12.0, 9.0, 0.0]
+
+
+def test_asof_uses_current_form_with_future_game_context():
+    """Projecting week 6 'as of' week 3: form from weeks 1-2, opponent/Vegas from week 6."""
+    pw, snaps, games, players = synthetic_league()
+    h = prepare_history(pw, snaps)
+    rosters = pw[["player_id", "season", "week", "team", "position"]].assign(status="ACT")
+    now = build_features(inference_targets(2023, 3, rosters, games, players), h, games,
+                         players).set_index("player_id").sort_index()
+    later = build_features(inference_targets(2023, 6, rosters, games, players), h, games,
+                           players, asof=(2023, 3)).set_index("player_id").sort_index()
+    form = [c for c in feature_columns(now) if c.startswith(("roll", "std_"))]
+    pd.testing.assert_frame_equal(now[form], later[form])
+    assert (later["weeks_since_last_game"] == 1).all()  # not 4: no fake absence
+    assert (later["week"] == 6).all()
