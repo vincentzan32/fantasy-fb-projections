@@ -71,6 +71,8 @@ class TradeSide(BaseModel):
     playoff_prob_before: float
     playoff_prob_after: float
     playoff_prob_delta: float
+    champion_prob_before: float | None = None
+    champion_prob_after: float | None = None
 
 
 class TradeResult(BaseModel):
@@ -93,6 +95,8 @@ class TeamOdds(BaseModel):
     expected_seed: float
     ros_points_mean: float
     seed_dist: list[float]
+    finals_prob: float | None = None
+    champion_prob: float | None = None
 
 
 class PlayoffOdds(BaseModel):
@@ -102,6 +106,7 @@ class PlayoffOdds(BaseModel):
     playoff_teams: int
     tiebreaker: str
     n_sims: int
+    playoff_weeks: list[int] = []
     teams: list[TeamOdds]
 
 

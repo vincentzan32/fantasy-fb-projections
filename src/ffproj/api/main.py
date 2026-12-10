@@ -2,6 +2,7 @@
 
 import os
 
+import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -147,7 +148,8 @@ def playoff_odds(n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
     return {"league": league.name, "season": league.season,
             "weeks_remaining": league.remaining_weeks, "playoff_teams": league.playoff_teams,
             "tiebreaker": league.tiebreaker, "n_sims": n_sims,
-            "teams": odds.to_dict(orient="records")}
+            "playoff_weeks": league.playoff_weeks,
+            "teams": odds.replace({np.nan: None}).to_dict(orient="records")}
 
 
 @app.post("/trade/evaluate", response_model=schemas.TradeResult)
