@@ -150,3 +150,61 @@ def test_trade_rejects_players_not_on_roster():
     league, book = _league()
     with pytest.raises(ValueError):
         evaluate_trade(league, book, "T0", "T3", ["T1-WR"], ["T3-WR"], n_sims=100)
+
+
+# ----------------------------------------------------------------- playoff bracket
+
+
+def _bracket_league(n_teams=8, playoff_teams=6):
+    league, book = _league(n_teams=n_teams, weeks_left=(14,), playoff_teams=playoff_teams)
+    league.playoff_weeks = [15, 16, 17]
+    for w in league.playoff_weeks:
+        book[w] = book[14]
+    return league, book
+
+
+def test_bracket_probabilities_are_consistent():
+    league, book = _bracket_league()
+    odds = playoff_odds(league, book, n_sims=4000, seed=2).set_index("team_id")
+    assert odds["champion_prob"].sum() == pytest.approx(1.0)
+    assert odds["finals_prob"].sum() == pytest.approx(2.0)
+    assert (odds["champion_prob"] <= odds["finals_prob"] + 1e-12).all()
+    assert (odds["finals_prob"] <= odds["playoff_prob"] + 1e-12).all()
+    # Best projected team (T7) is the most likely champion.
+    assert odds["champion_prob"].idxmax() == "T7"
+
+
+def test_bracket_seeds_and_byes_hand_checked():
+    """Deterministic scores: higher seed number always loses, so seed 1 always wins."""
+    from ffproj.simulate.engine import _simulate_bracket
+    n_t, n_sims = 6, 3
+    seeds = np.tile(np.arange(1, n_t + 1)[:, None], (1, n_sims))  # team i has seed i+1
+    po = np.tile((100.0 - np.arange(n_t))[:, None, None], (1, 3, n_sims))
+    champ, finals = _simulate_bracket(seeds, po, 6)
+    assert (champ == 0).all()                         # seed 1
+    assert sorted(finals[:, 0].tolist()) == [0, 1]    # seeds 1 and 2 meet in the final
+    # Upset: seed 6 outscores everyone in every round -> 6 beats 3, then 2, then 1.
+    po[5] = 200.0
+    champ, finals = _simulate_bracket(seeds, po, 6)
+    assert (champ == 5).all()
+    assert sorted(finals[:, 0].tolist()) == [0, 5]    # 6 meets 1 (who beat winner of 4v5)
+
+
+def test_completed_playoff_weeks_use_actual_scores():
+    league, book = _bracket_league()
+    league.current_week = 16           # regular season and round 1 are done
+    league.regular_season_weeks = 14
+    seeds_order = ["T7", "T6", "T5", "T4", "T3", "T2", "T1", "T0"]
+    for rank, tid in enumerate(seeds_order):
+        t = league.team(tid)
+        t.wins, t.losses = 13 - rank, rank
+    # Round 1 (week 15): seed 6 (T2) upsets seed 3 (T5); seed 5 (T3) beats seed 4 (T4).
+    league.actual_scores = {("T5", 15): 80.0, ("T2", 15): 120.0,
+                            ("T4", 15): 90.0, ("T3", 15): 95.0}
+    odds = playoff_odds(league, book, n_sims=2000, seed=0).set_index("team_id")
+    assert odds.loc["T5", "champion_prob"] == 0.0     # eliminated in real life
+    assert odds.loc["T4", "champion_prob"] == 0.0
+    # Only the 4 teams still alive (two byes + two round-1 winners) can win the title.
+    alive = ["T7", "T6", "T2", "T3"]
+    assert odds.loc[alive, "champion_prob"].sum() == pytest.approx(1.0)
+    assert odds.loc["T0", "playoff_prob"] == 0.0

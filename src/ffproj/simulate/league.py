@@ -49,10 +49,23 @@ class League:
     # Players ruled out (OUT / IR) for the current week only; later weeks assume they play.
     unavailable_now: set = field(default_factory=set)
     notes: list = field(default_factory=list)  # warnings, e.g. non-standard scoring
+    # Fantasy playoff weeks, one per bracket round (empty = don't simulate the bracket).
+    playoff_weeks: list = field(default_factory=list)
+    # Real scores for completed playoff weeks: {(team_id, week): points}.
+    actual_scores: dict = field(default_factory=dict)
 
     def team(self, team_id: str) -> Team:
         return next(t for t in self.teams if t.team_id == team_id)
 
     @property
     def remaining_weeks(self) -> list[int]:
+        """Regular-season weeks still to play."""
         return list(range(self.current_week, self.regular_season_weeks + 1))
+
+    @property
+    def sim_weeks(self) -> list[int]:
+        """Every week the simulator needs scores for: remaining regular season + playoffs
+        not yet completed."""
+        done = {w for (_, w) in self.actual_scores}
+        po = [w for w in self.playoff_weeks if w >= self.current_week and w not in done]
+        return self.remaining_weeks + [w for w in po if w not in self.remaining_weeks]

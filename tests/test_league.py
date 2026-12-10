@@ -89,7 +89,7 @@ def test_sleeper_conversion():
               "settings": {"playoff_week_start": 15, "playoff_teams": 4},
               "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "SUPER_FLEX",
                                    "K", "DEF", "BN", "BN", "IR"],
-              "scoring_settings": {"rec": 0.5, "pass_td": 4.0}}
+              "scoring_settings": {"rec": 0.5, "pass_td": 4.0, "pass_int": -1.0}}
     rosters = [
         {"roster_id": 1, "owner_id": "u1", "players": ["4984", "7547", "DET", "1234"],
          "reserve": ["7547"], "settings": {"wins": 9, "losses": 4, "ties": 0,
@@ -112,4 +112,5 @@ def test_sleeper_conversion():
     assert lg.slots == {"QB": 1, "RB": 2, "WR": 2, "TE": 1, "FLEX": 1, "SUPER_FLEX": 1,
                         "K": 1, "DEF": 1}
     assert lg.regular_season_weeks == 14 and lg.remaining_weeks == [14]
+    # pass_int=-1 matches the configured league scoring, so only the half-PPR is flagged
     assert lg.notes == ["League scores rec=0.5 but projections assume 1.0"]

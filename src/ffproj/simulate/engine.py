@@ -116,14 +116,17 @@ def team_scores(rosters: dict[str, list[str]], book: Book, draws: Draws, weeks: 
 def playoff_odds(league: League, book: Book, n_sims: int = DEFAULT_SIMS, seed: int = 0,
                  rosters: dict[str, list[str]] | None = None, draws: Draws | None = None,
                  ) -> pd.DataFrame:
-    """Simulate the rest of the fantasy regular season and count playoff appearances."""
+    """Simulate the rest of the season: regular season -> seeds -> playoff bracket."""
     rosters = rosters or {t.team_id: t.player_ids for t in league.teams}
     weeks = league.remaining_weeks
+    sim_weeks = league.sim_weeks
     rng = np.random.default_rng(seed)
     if draws is None:
-        draws = draw_players(book, {p for r in rosters.values() for p in r}, weeks, n_sims, rng)
-    scores = team_scores(rosters, book, draws, weeks, league.slots,
+        draws = draw_players(book, {p for r in rosters.values() for p in r}, sim_weeks, n_sims,
+                             rng)
+    scores = team_scores(rosters, book, draws, sim_weeks, league.slots,
                          np.random.default_rng(seed + 1), league.unavailable_now)
+    n_reg = len(weeks)
 
     team_ids = sorted(rosters)
     ix = {t: i for i, t in enumerate(team_ids)}
@@ -144,14 +147,27 @@ def playoff_odds(league: League, book: Book, n_sims: int = DEFAULT_SIMS, seed: i
             h2h[a, b] += a_win
             h2h[b, a] += 1 - a_win
     for t in team_ids:
-        pf[ix[t]] += scores[t].sum(axis=0)
+        pf[ix[t]] += scores[t][:n_reg].sum(axis=0)
 
     seeds = _rank(wins, pf, h2h, league.tiebreaker)  # (n_teams, n_sims), 1 = best
     k = league.playoff_teams
+
+    champ = finals = None
+    if league.playoff_weeks and k in BRACKETS:
+        # Playoff scores per team and round: real points for completed weeks, else simulated.
+        po = np.zeros((n_t, len(league.playoff_weeks), n_sims))
+        for r, w in enumerate(league.playoff_weeks):
+            for t in team_ids:
+                if (t, w) in league.actual_scores:
+                    po[ix[t], r] = league.actual_scores[(t, w)]
+                elif w in sim_weeks:
+                    po[ix[t], r] = scores[t][sim_weeks.index(w)]
+        champ, finals = _simulate_bracket(seeds, po, k)
+
     rows = []
     for t in team_ids:
         i = ix[t]
-        rows.append({
+        row = {
             "team_id": t, "name": league.team(t).name,
             "wins": league.team(t).wins, "losses": league.team(t).losses,
             "ties": league.team(t).ties, "points_for": league.team(t).points_for,
@@ -159,10 +175,51 @@ def playoff_odds(league: League, book: Book, n_sims: int = DEFAULT_SIMS, seed: i
             "first_seed_prob": float(np.mean(seeds[i] == 1)),
             "expected_wins": float(wins[i].mean()),
             "expected_seed": float(seeds[i].mean()),
-            "ros_points_mean": float(scores[t].sum(axis=0).mean()),
+            "ros_points_mean": float(scores[t][:n_reg].sum(axis=0).mean()),
             "seed_dist": [float(np.mean(seeds[i] == s)) for s in range(1, n_t + 1)],
-        })
-    return pd.DataFrame(rows).sort_values("playoff_prob", ascending=False).reset_index(drop=True)
+            "finals_prob": None if finals is None else float(np.mean((finals == i).any(axis=0))),
+            "champion_prob": None if champ is None else float(np.mean(champ == i)),
+        }
+        rows.append(row)
+    df = pd.DataFrame(rows)
+    sort = ["champion_prob", "playoff_prob"] if champ is not None else ["playoff_prob"]
+    return df.sort_values(sort, ascending=False).reset_index(drop=True)
+
+
+# Fixed (non-reseeding) brackets by playoff size. Each round is a list of games; an int is a
+# seed, "Wk" is the winner of game k in the previous round. Matches Sleeper/ESPN defaults:
+# with 6 teams, seeds 1-2 get byes and play the winners of 4v5 and 3v6.
+BRACKETS = {
+    4: [[(1, 4), (2, 3)], [("W0", "W1")]],
+    6: [[(3, 6), (4, 5)], [(1, "W1"), (2, "W0")], [("W0", "W1")]],
+    8: [[(1, 8), (4, 5), (2, 7), (3, 6)], [("W0", "W1"), ("W2", "W3")], [("W0", "W1")]],
+}
+
+
+def _simulate_bracket(seeds: np.ndarray, po: np.ndarray, k: int):
+    """Play the bracket in every simulation at once.
+
+    seeds: (n_teams, n_sims) final seed of each team. po: (n_teams, n_rounds, n_sims) scores.
+    Returns (champion team index per sim, finalists array (2, n_sims)). Ties go to the
+    higher seed.
+    """
+    n_sims = seeds.shape[1]
+    sims = np.arange(n_sims)
+    team_at_seed = np.argsort(seeds, axis=0)  # [seed-1, sim] -> team index
+    prev: list[np.ndarray] = []
+    finalists = None
+    for r, games in enumerate(BRACKETS[k]):
+        winners = []
+        for a, b in games:
+            ta = prev[int(a[1:])] if isinstance(a, str) else team_at_seed[a - 1]
+            tb = prev[int(b[1:])] if isinstance(b, str) else team_at_seed[b - 1]
+            sa, sb = po[ta, r, sims], po[tb, r, sims]
+            a_better_seed = seeds[ta, sims] < seeds[tb, sims]
+            a_wins = (sa > sb) | ((sa == sb) & a_better_seed)
+            winners.append(np.where(a_wins, ta, tb))
+            finalists = np.vstack([ta, tb])
+        prev = winners
+    return prev[0], finalists
 
 
 def _rank(wins: np.ndarray, pf: np.ndarray, h2h: np.ndarray, tiebreaker: str) -> np.ndarray:
@@ -210,7 +267,8 @@ def evaluate_trade(league: League, book: Book, team_a: str, team_b: str,
 
     weeks = league.remaining_weeks
     rng = np.random.default_rng(seed)
-    draws = draw_players(book, {p for r in before.values() for p in r}, weeks, n_sims, rng)
+    draws = draw_players(book, {p for r in after.values() for p in r}, league.sim_weeks,
+                         n_sims, rng)
     odds_before = playoff_odds(league, book, n_sims, seed, before, draws).set_index("team_id")
     odds_after = playoff_odds(league, book, n_sims, seed, after, draws).set_index("team_id")
 
@@ -222,6 +280,12 @@ def evaluate_trade(league: League, book: Book, team_a: str, team_b: str,
             "ros_points_delta": a["ros_points_mean"] - b["ros_points_mean"],
             "playoff_prob_before": b["playoff_prob"], "playoff_prob_after": a["playoff_prob"],
             "playoff_prob_delta": a["playoff_prob"] - b["playoff_prob"],
+            "champion_prob_before": _opt(b["champion_prob"]),
+            "champion_prob_after": _opt(a["champion_prob"]),
         }
 
     return {"team_a": side(team_a), "team_b": side(team_b), "weeks": weeks, "n_sims": n_sims}
+
+
+def _opt(v):
+    return None if v is None or pd.isna(v) else float(v)
