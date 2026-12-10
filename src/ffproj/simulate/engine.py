@@ -89,14 +89,18 @@ def choose_lineup(player_ids: list[str], week_proj: pd.DataFrame, slots: dict) -
 
 
 def team_scores(rosters: dict[str, list[str]], book: Book, draws: Draws, weeks: list[int],
-                slots: dict, rng: np.random.Generator) -> dict[str, np.ndarray]:
+                slots: dict, rng: np.random.Generator,
+                unavailable_first_week: set | None = None) -> dict[str, np.ndarray]:
     """Simulated points per team: {team_id: array (n_weeks, n_sims)}."""
     out = {}
     for tid in sorted(rosters):
         weekly = []
-        for w in weeks:
+        for wi, w in enumerate(weeks):
             proj = book.get(w, pd.DataFrame(columns=["position", "mean"]))
-            starters = choose_lineup(rosters[tid], proj, slots)
+            roster = rosters[tid]
+            if wi == 0 and unavailable_first_week:
+                roster = [p for p in roster if p not in unavailable_first_week]
+            starters = choose_lineup(roster, proj, slots)
             pts = np.zeros(draws.n_sims)
             for pid in starters:
                 pts += draws.get(w, pid)
@@ -119,7 +123,7 @@ def playoff_odds(league: League, book: Book, n_sims: int = DEFAULT_SIMS, seed: i
     if draws is None:
         draws = draw_players(book, {p for r in rosters.values() for p in r}, weeks, n_sims, rng)
     scores = team_scores(rosters, book, draws, weeks, league.slots,
-                         np.random.default_rng(seed + 1))
+                         np.random.default_rng(seed + 1), league.unavailable_now)
 
     team_ids = sorted(rosters)
     ix = {t: i for i, t in enumerate(team_ids)}
