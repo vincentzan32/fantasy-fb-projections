@@ -1,6 +1,7 @@
 from types import SimpleNamespace as NS
 
 import pandas as pd
+import pytest
 
 from ffproj.ingest.league import _norm_name, league_from_espn
 
@@ -60,3 +61,21 @@ def test_name_normalization():
     assert _norm_name("Amon-Ra St. Brown") == _norm_name("Amon-Ra St Brown")
     assert _norm_name("Kenneth Walker III") == _norm_name("Kenneth Walker")
     assert _norm_name("Marvin Harrison Jr.") == "marvinharrison"
+
+
+def test_demo_league_is_valid_and_deterministic():
+    from ffproj.ingest.league import demo_league
+    from ffproj.simulate.engine import playoff_odds
+    from tests.test_simulate import _proj
+
+    rows = [_proj(20 - i * 0.1, pos=pos).rename(f"{pos}{i}")
+            for pos in ("QB", "RB", "WR", "TE") for i in range(60)]
+    book = {w: pd.DataFrame(rows) for w in (14, 15, 16)}
+    a, b = demo_league(book, 2026), demo_league(book, 2026)
+    assert len(a.teams) == 8
+    assert all(len(t.player_ids) == 14 for t in a.teams)
+    assert len({p for t in a.teams for p in t.player_ids}) == 8 * 14  # nobody drafted twice
+    assert [t.wins for t in a.teams] == [t.wins for t in b.teams]
+    assert all(t.wins + t.losses == 13 for t in a.teams)
+    odds = playoff_odds(a, book, n_sims=500, seed=0)
+    assert odds["playoff_prob"].sum() == pytest.approx(4)
