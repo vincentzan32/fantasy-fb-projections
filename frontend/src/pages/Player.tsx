@@ -1,13 +1,16 @@
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { GamesChart, RangeAxis, RangeBar, RangeKey } from '../components/charts'
+import { OwnerTag } from '../components/owners'
 import { EmptyState, ErrorBox, Icon, Loading, PageTitle, PlayerSearch, PositionBadge, StatTile } from '../components/ui'
 import { pts, useAsync } from '../hooks'
+import { useOwners } from '../owners'
 
 export default function Player() {
   const { id } = useParams()
   const nav = useNavigate()
   const detail = useAsync(() => (id ? api.player(id) : Promise.resolve(undefined)), [id])
+  const owners = useOwners().data
   const d = detail.data
   const head = d?.projection ?? d?.upcoming[0]
   const domain: [number, number] = [
@@ -33,7 +36,8 @@ export default function Player() {
       {d && head && (
         <>
           <PageTitle
-            eyebrow={<span className="flex items-center gap-2"><PositionBadge pos={head.position} /><span>{head.team}</span></span>}
+            eyebrow={<span className="flex items-center gap-2"><PositionBadge pos={head.position} /><span>{head.team}</span>
+              {id && <OwnerTag owners={owners} playerId={id} long />}</span>}
             title={head.name ?? 'Player'} />
           <div className="grid gap-5 lg:grid-cols-5">
             <section className="card p-6 lg:col-span-3">

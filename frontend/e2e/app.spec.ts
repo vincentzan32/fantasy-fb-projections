@@ -138,3 +138,25 @@ test('unknown routes and players fail gracefully', async ({ page }) => {
   await expect(page.locator('body')).not.toBeEmpty()
   await expect(page.getByRole('navigation').first()).toBeVisible()
 })
+
+test('leaderboard shows who rosters each player and filters by owner', async ({ page }) => {
+  await page.goto('/')
+  const tags = rows(page).getByTestId('owner-tag')
+  await expect(tags.first()).toBeVisible()
+  expect(await tags.count()).toBe(await rows(page).count()) // every row is labelled
+
+  const show = page.getByRole('combobox', { name: 'Show players' })
+  await show.selectOption('available')
+  await expect(rows(page).first()).toBeVisible()
+  await expect.poll(async () => new Set(await tags.allTextContents())).toEqual(new Set(['FA']))
+
+  await show.selectOption('mine')
+  await expect.poll(async () => new Set(await tags.allTextContents())).toEqual(new Set(['You']))
+
+  // The player page says who owns the player too.
+  const first = rows(page).first().getByRole('link')
+  const name = (await first.textContent())!.trim()
+  await first.click()
+  await expect(page.getByRole('heading', { name })).toBeVisible()
+  await expect(page.getByTestId('owner-tag')).toHaveText('Your team')
+})
