@@ -84,3 +84,10 @@ def test_compare_to_nflverse_flags_only_real_differences():
     df = pd.DataFrame({"fantasy_points_ppr": [10.0, 16.0, 5.004],
                        "fantasy_points_ppr_nflverse": [10.0, 10.0, 5.0]})
     assert compare_to_nflverse(df).index.tolist() == [1]
+
+
+def test_league_scoring_interceptions_minus_one():
+    from ffproj.config import LEAGUE_SCORING
+    # 250*0.04=10 + 2*4=8 - 2 INT * 1 = 16 (vs 14 in standard scoring)
+    df = pd.DataFrame([{"passing_yards": 250, "passing_tds": 2, "passing_interceptions": 2}])
+    assert compute_fantasy_points(df, LEAGUE_SCORING).iloc[0] == pytest.approx(16.0)

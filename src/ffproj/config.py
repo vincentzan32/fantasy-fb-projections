@@ -37,6 +37,11 @@ class ScoringRules(BaseModel):
     fumble_recovery_tds: float = 6.0  # offensive player recovers a fumble for a TD
 
 
+# The league's actual scoring (Sleeper "2026 Fantasy Full PPR"): standard full PPR except
+# interceptions are -1. Stored fantasy points, the model and projections all use this.
+LEAGUE_SCORING = ScoringRules(passing_interceptions=-1.0)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", extra="ignore")
 
@@ -48,7 +53,7 @@ class Settings(BaseSettings):
     espn_s2: str = ""
     espn_swid: str = ""
 
-    scoring: ScoringRules = ScoringRules()
+    scoring: ScoringRules = LEAGUE_SCORING
 
 
 @lru_cache
