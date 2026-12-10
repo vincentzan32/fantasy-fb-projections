@@ -36,10 +36,11 @@ test('projections page lists players and filters by every position', async ({ pa
     const tab = page.getByRole('tab', { name: pos, exact: true })
     await tab.click()
     await expect(tab).toHaveAttribute('aria-selected', 'true')
-    await expect(rows(page).first()).toBeVisible()
-    const badges = await rows(page).locator('td span.rounded-md').allTextContents()
-    expect(badges.length).toBeGreaterThan(5)
-    expect(new Set(badges.map((b) => b.trim()))).toEqual(new Set([pos]))
+    // The previous position's rows stay up until the new ones arrive, so poll.
+    const badges = rows(page).locator('td span.rounded-md')
+    await expect.poll(async () => new Set((await badges.allTextContents()).map((b) => b.trim())))
+      .toEqual(new Set([pos]))
+    expect(await badges.count()).toBeGreaterThan(5)
   }
   // Defenses are named "<Team> D/ST"; every team playing this week has one.
   const names = await rows(page).locator('td .font-semibold').allTextContents()
