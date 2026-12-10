@@ -58,8 +58,11 @@ def meta(svc: Service = Depends(get_service)):
 
 
 @app.get("/players/search", response_model=list[schemas.PlayerHit])
-def search_players(q: str = Query(min_length=2), svc: Service = Depends(get_service)):
-    return svc.search(q)
+def search_players(q: str = Query(min_length=2), week: int | None = None,
+                   svc: Service = Depends(get_service)):
+    """Search by any part of a name (case/punctuation-insensitive). `week` limits results to
+    players with a projection that week."""
+    return svc.search(q, week=week)
 
 
 @app.get("/projections", response_model=list[schemas.Projection])

@@ -1,6 +1,7 @@
 """Data access for the API. Projections are read from Postgres and cached in memory until the
 weekly job writes a newer batch (detected via max(created_at))."""
 
+import re
 import threading
 
 import pandas as pd
@@ -10,6 +11,16 @@ from ffproj.config import get_settings
 from ffproj.ingest.league import demo_league, fetch_league
 from ffproj.models.predict import load_book
 from ffproj.simulate.engine import QCOLS
+
+POSITION_TOKENS = {"qb", "rb", "wr", "te"}
+
+
+def _norm(text: str) -> str:
+    """Lowercase, hyphens to spaces, drop other punctuation.
+
+    "Amon-Ra St. Brown" -> "amon ra st brown"
+    """
+    return re.sub(r"[^a-z0-9 ]", "", text.lower().replace("-", " "))
 
 
 class Service:
@@ -81,16 +92,37 @@ class Service:
         return [{"season": r[0], "week": r[1], "opponent": r[2], "points": r[3]}
                 for r in reversed(rows)]
 
-    def search(self, q: str, limit: int = 20) -> list[dict]:
-        """Players with projections whose name contains `q` (case-insensitive)."""
+    def search(self, q: str, limit: int = 20, week: int | None = None) -> list[dict]:
+        """Forgiving player search, best projections first.
+
+        Case and punctuation are ignored, and every word typed must appear somewhere in the
+        name: "jamarr", "marr cha", "amonra" and "st brown" all work. Initials work too
+        ("jsn", "cmc"). A word equal to a team ("det") also matches that team's players; a
+        position ("wr") only filters by position. With `week`, only players with a
+        projection that week are returned (e.g. no one on a bye).
+        """
         season, book = self.book()
-        if not book:
+        tokens = _norm(q).split()
+        if not book or not tokens:
             return []
-        latest = pd.concat([b for b in book.values() if not b.empty])
-        latest = latest[~latest.index.duplicated()]
-        hits = latest[latest["player_name"].fillna("").str.contains(q, case=False,
-                                                                    regex=False)]
-        hits = hits.sort_values("mean", ascending=False).head(limit)
+        if week is not None:
+            pool = book.get(week, pd.DataFrame(columns=["player_name", "mean"]))
+        else:
+            pool = pd.concat([b for b in book.values() if not b.empty])
+            pool = pool[~pool.index.duplicated()]
+        normed = pool["player_name"].fillna("").map(_norm)
+        names = normed.str.replace(" ", "", regex=False)
+        initials = normed.map(lambda n: "".join(w[0] for w in n.split()))
+        teams = pool["team"].fillna("").str.lower()
+        positions = pool["position"].fillna("").str.lower()
+        mask = pd.Series(True, index=pool.index)
+        for tok in tokens:
+            if tok in POSITION_TOKENS:
+                mask &= positions == tok
+            else:
+                mask &= (names.str.contains(tok, regex=False) | (initials == tok)
+                         | (teams == tok))
+        hits = pool[mask].sort_values("mean", ascending=False).head(limit)
         return [{"player_id": pid, "name": r["player_name"], "position": r["position"],
                  "team": r["team"]} for pid, r in hits.iterrows()]
 
