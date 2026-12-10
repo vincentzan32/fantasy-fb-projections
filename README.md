@@ -196,6 +196,37 @@ drift between training and serving, and a test checks this too. Features include
   login cookies, and a public site shouldn't collect those. The site's own private league
   can still use cookies from `.env`.
 
+### Rate limits
+Anyone can open the site, and three things cost real resources: Monte Carlo runs (our CPU),
+loading a league we haven't cached (calls to Sleeper or ESPN on a visitor's behalf) and chat
+(the Gemini quota). Each has a **token bucket** per client IP, and the costly ones also have
+an overall bucket shared by everyone ([ratelimit.py](src/ffproj/api/ratelimit.py)):
+
+| Budget | Per client | Whole site | What counts |
+|---|---|---|---|
+| Any request | 1,200 per 5 min | none | everything except `/health` |
+| Simulations | 100 per 10 min | 600 per 10 min | playoff odds and trades: 1 per 10,000 sims; a new Advisor report: 5 |
+| New leagues | 20 per 10 min | 200 per 10 min | loading a league that isn't cached, or looking up a Sleeper username |
+| Chat | 20 per hour | 300 per day | each question |
+
+- **Why token buckets:** they allow bursts (people click around), then hold a script to the
+  refill rate. A refused request spends nothing and gets `429` with a `Retry-After` header,
+  and the page says how long to wait. A simulation unit (10,000 simulated seasons) is about
+  half a second of CPU; start/sit isn't counted because comparing two players takes
+  milliseconds.
+- **Why two buckets:** the client's own stops one person from crowding out everyone else;
+  the overall one caps the total even when requests come from many addresses, which per-IP
+  limits alone can't stop. Sleeper asks for under 1,000 calls a minute per IP, and the
+  overall league cap keeps the whole site near 100.
+- **Only new work counts:** a cached league or Advisor report, the demo league and the
+  site's own league (refetched at most every 10 minutes, whoever asks) are free.
+- **Limits of the design:** the counters live in memory, which fits one server process;
+  several replicas would need a shared store such as Redis. Everyone behind one address (a
+  household, an office) shares a bucket. Behind a proxy every request arrives from the
+  proxy, so `CLIENT_IP_HEADER` names the header the proxy writes the caller's IP into
+  (`X-Real-IP` on Railway). It's off by default because a caller could forge that header
+  when no proxy overwrites it.
+
 ### Known limitations
 - The model predicts points *given the player plays*. Injuries are handled only through
   roster status: OUT/IR players are skipped for the current week, and players on reserve
