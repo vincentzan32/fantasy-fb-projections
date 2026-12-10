@@ -161,3 +161,127 @@ export const api = {
   trade: (body: { team_a: string; team_b: string; a_gives: string[]; b_gives: string[] }) =>
     request<TradeResult>('/trade/evaluate', { method: 'POST', body: JSON.stringify(body) }),
 }
+
+// ---------------------------------------------------------------- advisor
+
+export interface AdvisorPlayer {
+  player_id: string
+  name: string
+  position: string
+  team: string | null
+  injury_status: string | null
+  proj: number | null
+  opponent: string | null
+  note: string | null
+}
+export interface TeamRef { team_id: string; name: string; owner: string | null }
+export interface LineupSlot { slot: string; player: AdvisorPlayer | null }
+export interface Swap { start: AdvisorPlayer; bench: AdvisorPlayer | null; slot: string; gain: number; win_prob_after: number | null }
+export interface StartSitAdvice {
+  week: number
+  opponent: TeamRef | null
+  current: LineupSlot[]
+  best: LineupSlot[]
+  swaps: Swap[]
+  projected_current: number | null
+  projected_best: number
+  win_prob_current: number | null
+  win_prob_best: number | null
+  alerts: string[]
+}
+export interface OddsChange {
+  playoff_prob_before: number | null
+  playoff_prob_after: number | null
+  playoff_prob_delta: number | null
+  champion_prob_before: number | null
+  champion_prob_after: number | null
+  champion_prob_delta: number | null
+}
+export interface WaiverAdvice extends OddsChange {
+  add: AdvisorPlayer
+  add_ros_points: number
+  drop: AdvisorPlayer | null
+  move_to_ir: AdvisorPlayer | null
+  uses_open_spot: boolean
+  points_gain: number
+  weekly: { week: number; add: number | null; drop: number | null }[]
+}
+export interface StreamAdvice {
+  position: string
+  add: AdvisorPlayer
+  current: AdvisorPlayer | null
+  drop: AdvisorPlayer | null
+  move_to_ir: AdvisorPlayer | null
+  uses_open_spot: boolean
+  week_gain: number
+  points_gain: number
+  champion_prob_delta: number | null
+  playoff_prob_delta: number | null
+}
+export interface StashAdvice {
+  player: AdvisorPlayer
+  status: string | null
+  body_part: string | null
+  notes: string | null
+  form: { ppg: number; games: number; season: number; last_week: number } | null
+  projection_source: string
+  playoff_ppg_if_healthy: number
+  drop_when_activated: AdvisorPlayer
+  champion_prob_before: number | null
+  champion_prob_if_returns: number | null
+  champion_prob_delta_if_returns: number | null
+  points_gain_if_returns: number
+  assumption: string
+}
+export interface TradeImpact extends OddsChange { sim_points_delta: number }
+export interface TwoTeamTrade {
+  kind: string
+  partner: TeamRef
+  give: AdvisorPlayer[]
+  get: AdvisorPlayer[]
+  partner_drops: AdvisorPlayer[]
+  me: TradeImpact
+  them: TradeImpact
+  win_win: boolean
+  message: string
+}
+export interface ThreeWayTrade {
+  kind: string
+  teams: TeamRef[]
+  moves: { player: AdvisorPlayer; from: TeamRef; to: TeamRef }[]
+  give: AdvisorPlayer[]
+  get: AdvisorPlayer[]
+  me: TradeImpact
+  others: Record<string, TradeImpact>
+  win_win: boolean
+  message: string
+}
+export interface AdvisorReport {
+  team: TeamRef
+  season: number
+  week: number
+  weeks: number[]
+  n_sims: number
+  seed: number
+  odds: { playoff_prob: number | null; champion_prob: number | null; sim_points: number | null }
+  roster: { active: number; max_active: number | null; open_spots: number | null; ir_slots: number; open_ir_slots: number }
+  start_sit: StartSitAdvice
+  waivers: WaiverAdvice[]
+  streaming: StreamAdvice[]
+  ir: { open_slots: number; move_to_ir: { player: AdvisorPlayer; status: string | null; reason: string }[]; stashes: StashAdvice[] }
+  trades: { open: boolean; deadline: number | null; two_team: TwoTeamTrade[]; three_way: ThreeWayTrade[] }
+  notes: string[]
+  projection_version: string | null
+  generated_at: string | null
+  seconds: number | null
+}
+export interface AdvisorTeams { default_team_id: string; teams: TeamRef[] }
+export interface ChatTurn { role: 'user' | 'assistant'; content: string }
+export interface ChatResponse { reply: string; tools_used: { name: string; args: Record<string, unknown> }[]; provider: string; model: string }
+
+export const advisorApi = {
+  teams: () => request<AdvisorTeams>('/advisor/teams'),
+  report: (teamId: string) => request<AdvisorReport>(`/advisor/${encodeURIComponent(teamId)}`),
+  chat: (body: { team_id: string; message: string; history: ChatTurn[] }) =>
+    request<ChatResponse>('/advisor/chat', { method: 'POST', body: JSON.stringify(body) }),
+}
