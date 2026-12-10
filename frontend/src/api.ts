@@ -151,7 +151,7 @@ export const api = {
   meta: () => request<Meta>('/meta'),
   projections: (week?: number, position?: string, limit = 150) =>
     request<Projection[]>(`/projections${qs({ week, position, limit })}`),
-  search: (q: string) => request<PlayerHit[]>(`/players/search${qs({ q })}`),
+  search: (q: string, week?: number) => request<PlayerHit[]>(`/players/search${qs({ q, week })}`),
   player: (id: string, week?: number) =>
     request<PlayerDetail>(`/players/${encodeURIComponent(id)}/projection${qs({ week })}`),
   startSit: (a: string, b: string, week?: number) =>
