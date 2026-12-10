@@ -4,7 +4,7 @@ ML-powered fantasy football projections with Monte Carlo start/sit, trade, and p
 simulation. Built for an 8-team full-PPR Sleeper league, and anyone can connect their own
 Sleeper or public ESPN league from the browser, in full-PPR, half-PPR or standard scoring.
 
-**Live app:** _not deployed yet (see [Deploy](#deploy))_
+**Live app:** https://fantasy-fb-projections.vercel.app
 
 ![Weekly projections](docs/screenshots/rankings.png)
 
@@ -89,7 +89,7 @@ flowchart LR
     API --> SIM[Monte Carlo engine]
     SIM --> API
     API --> FE[React frontend]
-    CRON[Weekly cron<br/>scripts/refresh.py] -.-> NFL
+    CRON[Weekly GitHub Actions job<br/>scripts/refresh.py] -.-> NFL
 ```
 
 ```
@@ -207,7 +207,7 @@ an overall bucket shared by everyone ([ratelimit.py](src/ffproj/api/ratelimit.py
 | Budget | Per client | Whole site | What counts |
 |---|---|---|---|
 | Any request | 1,200 per 5 min | none | everything except `/health` |
-| Simulations | 100 per 10 min | 600 per 10 min | playoff odds and trades: 1 per 10,000 sims; a new Advisor report: 5 |
+| Simulations | 100 per 10 min | 600 per 10 min (live site: 600 per day) | playoff odds and trades: 1 per 10,000 sims; a new Advisor report: 5 |
 | New leagues | 20 per 10 min | 200 per 10 min | loading a league that isn't cached, or looking up a Sleeper username |
 | Chat | 20 per hour | 300 per day | each question |
 
@@ -222,11 +222,17 @@ an overall bucket shared by everyone ([ratelimit.py](src/ffproj/api/ratelimit.py
   overall league cap keeps the whole site near 100.
 - **Only new work counts:** a cached league or Advisor report, the demo league and the
   site's own league (refetched at most every 10 minutes, whoever asks) are free.
-- **Limits of the design:** the counters live in memory, which fits one server process;
-  several replicas would need a shared store such as Redis. Everyone behind one address (a
+- **Serverless:** on Vercel the API runs as many short-lived instances, each with its own
+  memory, so in-memory buckets alone don't hold. With `SHARED_RATE_LIMITS=true` the two
+  budgets that cost money or quota, simulations and chat, are also counted in Postgres
+  (fixed windows in a `rate_counts` table, one transaction per check, so a refused request
+  costs nothing). The live site's overall simulation cap is per day: Vercel's free plan
+  pauses the whole site if it uses up the month's CPU allowance, and 600 units a day is
+  about 5 minutes of CPU.
+- **Limits of the design:** Everyone behind one address (a
   household, an office) shares a bucket. Behind a proxy every request arrives from the
   proxy, so `CLIENT_IP_HEADER` names the header the proxy writes the caller's IP into
-  (`X-Real-IP` on Railway). It's off by default because a caller could forge that header
+  (`x-real-ip` on Vercel, which overwrites any value a caller sends). It's off by default because a caller could forge that header
   when no proxy overwrites it.
 
 ### Phones
@@ -320,20 +326,28 @@ login credentials, so keep them out of git.
 
 ## Deploy
 
-**API, database and weekly job on Railway:**
-1. Create a project with a PostgreSQL database.
-2. Add a service from this repo. It builds from the `Dockerfile` and runs migrations on start.
-3. Set `DATABASE_URL` (reference the Postgres service) and
-   `FRONTEND_ORIGINS=https://<your-frontend-domain>`. Optionally set the default league:
-   `LEAGUE_PLATFORM`, `LEAGUE_ID` (plus `ESPN_S2`/`ESPN_SWID` for a private ESPN league).
-4. Load the data once. One way is to point your local `.env`'s `DATABASE_URL` at Railway's
-   public database URL, then run `alembic upgrade head`, `python scripts/ingest.py` and
-   `python scripts/predict.py`. Switch `.env` back afterwards.
-5. Add a second service from the same repo with start command `python scripts/refresh.py`
-   and cron schedule `0 12 * * 2` (Tuesdays, after Monday Night Football).
+The live site runs on free tiers only: **Vercel** (the React site plus the API as a Python
+serverless function), **Neon** Postgres, and **GitHub Actions** for the weekly refresh.
 
-**Frontend on Vercel:** import the repo, set the root directory to `frontend` and
-`VITE_API_URL=https://<your-api>.up.railway.app`. `vercel.json` handles client-side routes.
+- **Site and API (Vercel):** [vercel.json](vercel.json) builds `frontend/` into static files
+  and sends `/api/*` to [api/index.py](api/index.py), which mounts the FastAPI app at `/api`
+  on the same domain (no CORS). The API's own dependencies are kept small to fit Vercel's
+  500 MB function limit: it reads stored projections and never imports LightGBM,
+  scikit-learn or scipy, which live in the `[train]` extra. `.vercelignore` keeps `.env`
+  and local data out of uploads.
+- **Database (Neon):** load it once from a local database with
+  `pg_dump --no-owner --no-acl ffproj | psql "<neon direct url>"`, then `alembic upgrade head`.
+- **Weekly refresh:** [.github/workflows/refresh.yml](.github/workflows/refresh.yml) runs
+  `scripts/refresh.py` on Tuesdays at 12:00 UTC (after Monday Night Football) against the
+  `PROD_DATABASE_URL` repository secret; it can also be run by hand from the Actions tab.
+- **Vercel environment variables:** `DATABASE_URL` (Neon's pooled URL), `LEAGUE_PLATFORM`,
+  `LEAGUE_ID`, `MY_TEAM`, `GEMINI_API_KEY`, `SHARED_RATE_LIMITS=true`,
+  `CLIENT_IP_HEADER=x-real-ip`, and `FFPROJ_DATA_DIR=/tmp/ffproj` (only `/tmp` is writable).
+
+Tradeoffs of serverless: the first request after a quiet spell waits a few seconds while an
+instance starts, and caches (projections, leagues, Advisor reports) are per instance. The
+[Dockerfile](Dockerfile) still builds a single long-running API server for hosts that run
+containers.
 
 ## Screenshots
 
