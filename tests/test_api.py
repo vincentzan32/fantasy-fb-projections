@@ -197,6 +197,20 @@ def test_advisor_unknown_team_is_404(advisor_client):
     assert advisor_client.get("/advisor/T9").status_code == 404
 
 
+def test_advisor_without_projections_is_503(monkeypatch):
+    class Empty(AdvisorFakeService):
+        def book(self):
+            self._book_key = None
+            return None, {}
+
+    app.dependency_overrides[get_service] = Empty
+    try:
+        r = TestClient(app).get("/advisor/T0")
+        assert r.status_code == 503 and "predict" in r.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_advisor_works_on_a_bare_league(client, monkeypatch):
     """No bench/IR info, no free agents, no lineup, no bracket: still a valid report."""
     monkeypatch.setattr(get_settings(), "advisor_sims", 1000)

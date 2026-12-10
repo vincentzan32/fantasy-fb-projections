@@ -196,6 +196,15 @@ def test_chat_endpoint_errors(chat_client, monkeypatch):
     monkeypatch.setattr(Service, "chat_provider", lambda self: Busy())
     r = chat_client.post("/advisor/chat", json={"team_id": "T0", "message": "trades?"})
     assert r.status_code == 429 and r.json()["detail"] == "Advisor is busy, try again in a minute."
+    assert r.headers["Retry-After"] == "60"
+
+    class Broken(Busy):
+        def generate(self, *a, **k):
+            raise llm.LLMError("bad response")
+
+    monkeypatch.setattr(Service, "chat_provider", lambda self: Broken())
+    r = chat_client.post("/advisor/chat", json={"team_id": "T0", "message": "trades?"})
+    assert r.status_code == 502 and "bad response" in r.json()["detail"]
 
 
 def test_chat_without_a_key_is_503_but_the_report_still_works(monkeypatch, fast_sims):
