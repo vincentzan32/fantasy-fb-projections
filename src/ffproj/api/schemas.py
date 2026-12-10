@@ -133,6 +133,7 @@ class LeagueInfo(BaseModel):
     slots: dict[str, int]
     teams: list[LeagueTeam]
     unmatched_players: list[dict]
+    notes: list[str] = []
 
 
 class Meta(BaseModel):

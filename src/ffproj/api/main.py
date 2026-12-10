@@ -135,7 +135,7 @@ def league_info(svc: Service = Depends(get_service)):
     return {"name": league.name, "season": league.season, "current_week": league.current_week,
             "regular_season_weeks": league.regular_season_weeks,
             "playoff_teams": league.playoff_teams, "slots": league.slots, "teams": teams,
-            "unmatched_players": unmatched}
+            "unmatched_players": unmatched, "notes": league.notes}
 
 
 @app.get("/league/playoff-odds", response_model=schemas.PlayoffOdds)
