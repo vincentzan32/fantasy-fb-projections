@@ -136,6 +136,31 @@ def test_spread_and_implied_total_from_team_perspective():
     assert home["opp_implied_total"] == 20.5 and away["opp_implied_total"] == 23.5
 
 
+def test_missing_future_lines_use_each_teams_earlier_implied_totals():
+    pw, snaps, games, players = synthetic_league(seasons=(2023,), weeks=6)
+    # Distinct lines per game so the averages are checkable, then no lines for week 6.
+    games["total_line"] = 40.0 + games["week"]
+    games["spread_line"] = np.where(games["home_team"] == "AAA", 6.0, 2.0)
+    games.loc[games["week"] == 6, ["spread_line", "total_line"]] = np.nan
+    f = _features(pw, snaps, games, players)
+    row = f[(f.week == 6) & (f.team == "AAA") & (f.position == "QB")].iloc[0]
+
+    def avg_implied(team):
+        g = games[(games.week < 6) & ((games.home_team == team) | (games.away_team == team))]
+        home = g.home_team == team
+        return np.where(home, g.total_line / 2 + g.spread_line / 2,
+                        g.total_line / 2 - g.spread_line / 2).mean()
+
+    it, oit = avg_implied("AAA"), avg_implied(row["opponent"])
+    assert row["implied_team_total"] == pytest.approx(it)
+    assert row["opp_implied_total"] == pytest.approx(oit)
+    assert row["total_line"] == pytest.approx(it + oit)
+    assert row["team_spread"] == pytest.approx(it - oit)
+    # Weeks with real lines are untouched.
+    wk5 = f[(f.week == 5) & (f.team == "AAA") & (f.position == "QB")].iloc[0]
+    assert wk5["total_line"] == 45.0
+
+
 def test_inference_rows_match_training_features():
     """A week built as 'upcoming' gets the same features as when it's built for training."""
     pw, snaps, games, players = synthetic_league()
