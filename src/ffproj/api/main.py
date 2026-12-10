@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from ffproj.api import schemas
-from ffproj.api.service import Service
+from ffproj.api.service import NoProjections, Service, UnknownTeam
 from ffproj.config import get_settings
 from ffproj.db.session import get_engine
 from ffproj.simulate import engine as sim
@@ -164,3 +164,28 @@ def trade_evaluate(req: schemas.TradeRequest, svc: Service = Depends(get_service
                                   req.b_gives, n_sims=req.n_sims, seed=0)
     except (ValueError, KeyError, StopIteration) as e:
         raise HTTPException(400, f"invalid trade: {e}") from e
+
+
+# --------------------------------------------------------------------------- advisor
+@app.get("/advisor/teams", response_model=schemas.AdvisorTeams)
+def advisor_teams(svc: Service = Depends(get_service)):
+    """Teams the advisor can analyze, and the one to open by default (MY_TEAM)."""
+    league, _ = _league_or_503(svc)
+    return {"default_team_id": svc.default_team(league),
+            "teams": [{"team_id": t.team_id, "name": t.name, "owner": t.owner or t.name}
+                      for t in league.teams]}
+
+
+@app.get("/advisor/{team_id}", response_model=schemas.AdvisorReport)
+def advisor(team_id: str, svc: Service = Depends(get_service)):
+    """Every recommendation for one team: start/sit, waiver adds/drops, K/DEF streaming,
+    IR moves and stashes, and 2-team / 3-way trade ideas with drafted messages. All numbers
+    come from the projections and the Monte Carlo simulator (no LLM). Cached per projection
+    batch and league state, so only the first request after a change is slow (~6 s)."""
+    _league_or_503(svc)
+    try:
+        return svc.advice(team_id)
+    except UnknownTeam as e:
+        _not_found(e)
+    except NoProjections as e:
+        raise HTTPException(503, str(e)) from e

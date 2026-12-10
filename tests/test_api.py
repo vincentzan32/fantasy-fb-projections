@@ -4,13 +4,16 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+import tests.test_advisor as ta
 from ffproj.api.main import app, get_service
 from ffproj.api.service import Service
+from ffproj.config import get_settings
 from tests.test_simulate import _league
 
 
 class FakeService(Service):
     def __init__(self):
+        super().__init__(None)
         self.league_obj, raw_book = _league()
         self._b = {}
         for w, df in raw_book.items():
@@ -35,6 +38,12 @@ class FakeService(Service):
 
     def league(self):
         return self.league_obj, []
+
+    def directory(self):
+        return None
+
+    def form(self, season):
+        return pd.DataFrame(columns=["player_id", "season", "games", "ppg", "last_week"])
 
 
 @pytest.fixture
@@ -119,3 +128,90 @@ def test_league_odds_and_trade(client):
     bad = client.post("/trade/evaluate", json={
         "team_a": "T0", "team_b": "T3", "a_gives": ["T3-QB"], "b_gives": ["T3-WR"]})
     assert bad.status_code == 400
+
+
+# ----------------------------------------------------------------- advisor
+class AdvisorFakeService(Service):
+    """The advisor unit tests' 4-team league (bench, IR slot, free agents, an injured
+    player, a set lineup) behind the real Service methods."""
+
+    def __init__(self):
+        super().__init__(None)
+        current = ["a_qb", "a_rb1", "a_rb2", "a_wr1", "a_wr2", "a_te", "a_wr3"]
+        self.lg = ta.make_league(starters={"T0": current})
+        self.b = ta.make_book()
+
+    def projection_status(self):
+        return 2026, sorted(self.b), "test-model", "2026-12-09"
+
+    def book(self):
+        self._book_key = (2026, tuple(sorted(self.b)), "test-model", "2026-12-09")
+        return 2026, self.b
+
+    def players(self):
+        return ta.players_table()
+
+    def league(self):
+        return self.lg, []
+
+    def directory(self):
+        return ta.directory({"a_inj": "IR", ta.INJURED_FA[0]: "IR"})
+
+    def form(self, season):
+        return ta.form_table()
+
+
+@pytest.fixture
+def advisor_client(monkeypatch):
+    monkeypatch.setattr(get_settings(), "advisor_sims", 2000)
+    monkeypatch.setattr(get_settings(), "my_team", "OWNER2")
+    app.dependency_overrides[get_service] = AdvisorFakeService
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def test_advisor_teams_defaults_to_my_team(advisor_client):
+    r = advisor_client.get("/advisor/teams").json()
+    assert r["default_team_id"] == "T2"  # matched on the manager's name, any case
+    assert [t["team_id"] for t in r["teams"]] == ["T0", "T1", "T2", "T3"]
+
+
+def test_advisor_report(advisor_client):
+    r = advisor_client.get("/advisor/T0")
+    assert r.status_code == 200
+    rep = r.json()
+    assert rep["team"]["team_id"] == "T0" and rep["projection_version"] == "test-model"
+    assert [(s["start"]["player_id"], s["bench"]["player_id"])
+            for s in rep["start_sit"]["swaps"]] == [("a_rb3", "a_wr3")]
+    assert rep["waivers"] and rep["ir"]["move_to_ir"][0]["player"]["player_id"] == "a_inj"
+    assert rep["ir"]["stashes"][0]["player"]["player_id"] == ta.INJURED_FA[0]
+    for t in rep["trades"]["three_way"]:
+        assert {"from", "to", "player"} <= set(t["moves"][0])
+    again = advisor_client.get("/advisor/T0").json()
+    strip = ("generated_at", "seconds")
+    same = {k: v for k, v in rep.items() if k not in strip}
+    assert same == {k: v for k, v in again.items() if k not in strip}
+
+
+def test_advisor_unknown_team_is_404(advisor_client):
+    assert advisor_client.get("/advisor/T9").status_code == 404
+
+
+def test_advisor_works_on_a_bare_league(client, monkeypatch):
+    """No bench/IR info, no free agents, no lineup, no bracket: still a valid report."""
+    monkeypatch.setattr(get_settings(), "advisor_sims", 1000)
+    r = client.get("/advisor/T0")
+    assert r.status_code == 200
+    assert r.json()["start_sit"]["alerts"]  # says it couldn't read the current lineup
+
+
+def test_advisor_cache_reuses_reports():
+    svc = AdvisorFakeService()
+    get_settings().advisor_sims, old = 1000, get_settings().advisor_sims
+    try:
+        first = svc.advice("T0")
+        assert svc.advice("T0") is first           # same projections + league: cached
+        svc.lg.teams[0].wins += 1                   # league changed: recomputed
+        assert svc.advice("T0") is not first
+    finally:
+        get_settings().advisor_sims = old

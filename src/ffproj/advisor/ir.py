@@ -21,6 +21,7 @@ from ffproj.ingest.sleeper_players import ir_eligible
 from ffproj.simulate.engine import QCOLS
 
 MIN_PPG = 8.0        # a stash has to be a real difference-maker when healthy
+MIN_TITLE_GAIN = 0.003  # title odds if he returns must beat simulation noise
 SIMULATE_TOP = 5
 
 
@@ -143,8 +144,11 @@ def stashes(ctx: AdvisorContext, ev: Evaluator) -> list[dict]:
     for _, p, drop, source in screened[:SIMULATE_TOP]:
         new = [q for q in roster if q != drop] + [p]
         d = sev.compare({ctx.team_id: new})[ctx.team_id]
-        if (d["champion_prob_delta"] or 0) <= 0 and d["sim_points_delta"] <= 0:
-            continue
+        title = d["champion_prob_delta"]
+        too_small = (title < MIN_TITLE_GAIN if title is not None
+                     else d["sim_points_delta"] <= 0)
+        if too_small:
+            continue  # with the drop it needs, the stash wouldn't help even if he returns
         i, form = ctx.info(p), ctx.form.get(p)
         out.append({
             "player": ctx.card(p),
