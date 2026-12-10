@@ -243,6 +243,20 @@ def test_migrations_round_trip():
                 "select column_name from information_schema.columns "
                 "where table_name = 'player_weeks'"))}
         assert {"fg_made_50_59", "def_points_allowed"} <= cols
+        # Projections are keyed per scoring format, so one player-week has a row per format.
+        row = {"p": "X", "s": 2026, "w": 14, "q": "{}"}
+        with eng.begin() as conn:
+            for fmt in ("ppr", "half"):
+                conn.execute(text(
+                    "insert into projections (player_id, season, week, position, "
+                    "model_version, scoring, mean, quantiles) "
+                    "values (:p, :s, :w, 'WR', 'v1', :f, 1, cast(:q as json))"), {**row, "f": fmt})
+            assert conn.execute(text(
+                "select count(*) from projections where scoring = 'ppr'")).scalar() == 1
+        with pytest.raises(Exception, match="unique|duplicate"), eng.begin() as conn:
+            conn.execute(text(
+                "insert into projections (player_id, season, week, position, model_version, "
+                "mean, quantiles) values (:p, :s, :w, 'WR', 'v1', 1, cast(:q as json))"), row)
     finally:
         with eng.begin() as conn:
             conn.execute(text("drop schema public cascade; create schema public"))

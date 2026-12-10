@@ -1,0 +1,57 @@
+"""Projections stored per scoring format, and the service reading them back (test DB)."""
+
+import pandas as pd
+import pytest
+
+from ffproj.api.service import Service
+from ffproj.db.models import PlayerWeek
+from ffproj.db.upsert import upsert_df
+from ffproj.models.predict import load_book, save_projections
+
+pytestmark = pytest.mark.db
+
+
+def _book(mean, weeks=(14, 15)):
+    q = {f"q{x:.2f}": mean + d for x, d in zip((0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95),
+                                               (-9, -7, -4, -1, 3, 7, 10), strict=True)}
+    return {w: pd.DataFrame({"position": ["WR"], "team": ["DET"], "opponent": ["GB"],
+                             "mean": [mean], **{k: [v] for k, v in q.items()}},
+                            index=pd.Index(["p1"], name="player_id")) for w in weeks}
+
+
+def test_each_format_is_stored_and_replaced_on_its_own(db_engine):
+    save_projections(db_engine, _book(15.0), 2026, "v1", "ppr")
+    save_projections(db_engine, _book(12.5), 2026, "v1", "half")
+    save_projections(db_engine, _book(16.0), 2026, "v2", "ppr")  # a new ppr batch
+    ppr = load_book(db_engine, 2026, [14, 15], "ppr")
+    half = load_book(db_engine, 2026, [14, 15], "half")
+    assert ppr[14].loc["p1", "mean"] == 16.0 and half[14].loc["p1", "mean"] == 12.5
+    assert half[15].loc["p1", "q0.90"] == 19.5
+    assert load_book(db_engine, 2026, [14], "std")[14].empty
+
+
+def test_service_books_per_format_with_fallback(db_engine):
+    save_projections(db_engine, _book(15.0), 2026, "v1", "ppr")
+    save_projections(db_engine, _book(12.5), 2026, "v1", "half")
+    svc = Service(db_engine)
+    assert svc.scoring_formats() == ["ppr", "half"]
+    assert svc.book("half")[1][14].loc["p1", "mean"] == 12.5
+    assert svc.book()[1][14].loc["p1", "mean"] == 15.0
+    assert svc.book("std")[1][14].loc["p1", "mean"] == 15.0  # never projected: full PPR
+    assert svc._book_key_now("std") == svc._book_key_now("ppr")
+    assert svc._book_key_now("half") != svc._book_key_now("ppr")
+
+
+def test_recent_games_and_form_in_each_format(db_engine):
+    upsert_df(db_engine, PlayerWeek.__table__, pd.DataFrame({
+        "player_id": ["p1", "p1", "k1"], "position": ["WR", "WR", "K"],
+        "season": [2026, 2026, 2026], "week": [12, 13, 13], "season_type": ["REG"] * 3,
+        "opponent": ["GB", "MIN", "MIN"], "fantasy_points_ppr": [20.0, 10.0, 9.0],
+        "receptions": [6.0, 2.0, None]}), ["player_id", "season", "week", "season_type"])
+    svc = Service(db_engine)
+    pts = {f: [g["points"] for g in svc.recent_games("p1", scoring=f)]
+           for f in ("ppr", "half", "std")}
+    assert pts == {"ppr": [20.0, 10.0], "half": [17.0, 9.0], "std": [14.0, 8.0]}
+    assert svc.recent_games("k1", scoring="std")[0]["points"] == 9.0  # no catches
+    form = svc.form(2026, "half").set_index("player_id")
+    assert form.loc["p1", "ppg"] == pytest.approx(13.0)

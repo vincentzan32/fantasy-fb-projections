@@ -116,7 +116,9 @@ class Projection(Base):
     """Model output for one player-week: point estimate plus quantiles (Phase 3+)."""
 
     __tablename__ = "projections"
-    __table_args__ = (UniqueConstraint("player_id", "season", "week", "model_version"),)
+    __table_args__ = (UniqueConstraint(
+        "player_id", "season", "week", "scoring", "model_version",
+        name="projections_player_id_season_week_scoring_model_version_key"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     player_id: Mapped[str] = mapped_column(String, index=True)
@@ -126,6 +128,7 @@ class Projection(Base):
     team: Mapped[str | None] = mapped_column(String(4))
     opponent: Mapped[str | None] = mapped_column(String(4))
     model_version: Mapped[str] = mapped_column(String(32))
+    scoring: Mapped[str] = mapped_column(String(4), server_default="ppr")  # ppr | half | std
     mean: Mapped[float] = mapped_column(Float)
     quantiles: Mapped[dict] = mapped_column(JSON)  # {"0.1": x, "0.5": y, "0.9": z, ...}
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
