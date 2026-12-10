@@ -1,87 +1,240 @@
 @import "tailwindcss";
 
-/* Chart + UI tokens (light), from the dataviz reference palette. Dark values below. */
+/* Theme is chosen by a data-theme attribute on <html> (set before first paint in index.html,
+   following the system unless the user picks one). `dark:` utilities follow it too. */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+/* ------------------------------------------------------------------ tokens: light */
 :root {
   color-scheme: light;
-  --page: #f9f9f9;
+  --page: #f6f7f9;
+  --page-glow: rgba(37, 125, 224, 0.10);
   --surface-1: #ffffff;
-  --text-primary: #191919;
-  --text-secondary: #666666;
-  --grid: #e7e7e7;
+  --surface-2: #f3f4f6;
+  --hover: rgba(15, 23, 42, 0.04);
+  --text-primary: #111318;
+  --text-secondary: #5f6670;
+  --text-tertiary: #8a9099;
+  --grid: #e8eaed;
   --axis: #c2c2c2;
-  --border: rgba(11, 11, 11, 0.10);
+  --border: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --accent: #2370cd;
+  --accent-soft: rgba(37, 125, 224, 0.10);
+  --accent-ink: #1757ac;
+
+  /* Data colors: validated with the dataviz palette script (CVD-safe pair). */
   --series-1: #257de0;
   --series-2: #f47230;
+  --series-1-soft: rgba(37, 125, 224, 0.12);
+  --series-2-soft: rgba(244, 114, 48, 0.12);
   --range-outer: #b6d5f8;   /* sequential blue 150: q10-q90 */
   --range-inner: #6aabf1;   /* sequential blue 300: q25-q75 */
   --good: #006c10;
+  --good-soft: rgba(0, 108, 16, 0.09);
   --critical: #dc3c3d;
+  --critical-soft: rgba(220, 60, 61, 0.09);
   --seq-100: #cce3fd; --seq-200: #9dc8f7; --seq-300: #6aabf1; --seq-400: #338ced;
   --seq-500: #2370cd; --seq-600: #1757ac; --seq-700: #0e3d7e;
   /* Ink for a label inside each sequential step, chosen by that step's luminance. */
   --seq-ink-0: #0b0b0b; --seq-ink-1: #0b0b0b; --seq-ink-2: #0b0b0b; --seq-ink-3: #ffffff;
   --seq-ink-4: #ffffff; --seq-ink-5: #ffffff; --seq-ink-6: #ffffff;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --page: #0b0b0b;
-    --surface-1: #191919;
-    --text-primary: #efefef;
-    --text-secondary: #9c9c9c;
-    --grid: #303030;
-    --axis: #474747;
-    --border: rgba(255, 255, 255, 0.10);
-    --series-1: #338ced;
-    --series-2: #e76624;
-    --range-outer: #0f4a96;
-    --range-inner: #2370cd;
-    --good: #53c556;
-    --critical: #eb6263;
-    /* Dark mode: low values recede toward the dark surface, high values brighten. */
-    --seq-100: #0e3d7e; --seq-200: #0f4a96; --seq-300: #1757ac; --seq-400: #2370cd;
-    --seq-500: #338ced; --seq-600: #6aabf1; --seq-700: #9dc8f7;
-    --seq-ink-0: #ffffff; --seq-ink-1: #ffffff; --seq-ink-2: #ffffff; --seq-ink-3: #ffffff;
-    --seq-ink-4: #0b0b0b; --seq-ink-5: #0b0b0b; --seq-ink-6: #0b0b0b;
-  }
+
+  /* Position chips (always carry their text label; color is a secondary cue). */
+  --pos-qb-bg: #ffe4e8; --pos-qb-fg: #b4234a;
+  --pos-rb-bg: #d9f7ec; --pos-rb-fg: #0b7a55;
+  --pos-wr-bg: #dcecff; --pos-wr-fg: #1c5fb8;
+  --pos-te-bg: #ffedd5; --pos-te-fg: #a84d06;
+  --pos-other-bg: #eceef1; --pos-other-fg: #5f6670;
 }
 
+/* ------------------------------------------------------------------ tokens: dark */
+[data-theme=dark] {
+  color-scheme: dark;
+  --page: #0a0b0d;
+  --page-glow: rgba(51, 140, 237, 0.13);
+  --surface-1: #15171b;
+  --surface-2: #1c1f24;
+  --hover: rgba(255, 255, 255, 0.04);
+  --text-primary: #eef0f3;
+  --text-secondary: #9aa1ab;
+  --text-tertiary: #6b727c;
+  --grid: #272a30;
+  --axis: #474747;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.25);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --accent: #338ced;
+  --accent-soft: rgba(51, 140, 237, 0.14);
+  --accent-ink: #9dc8f7;
+
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-1-soft: rgba(51, 140, 237, 0.16);
+  --series-2-soft: rgba(231, 102, 36, 0.16);
+  --range-outer: #0f4a96;
+  --range-inner: #2370cd;
+  --good: #53c556;
+  --good-soft: rgba(83, 197, 86, 0.12);
+  --critical: #eb6263;
+  --critical-soft: rgba(235, 98, 99, 0.12);
+  /* Dark mode: low values recede toward the dark surface, high values brighten. */
+  --seq-100: #0e3d7e; --seq-200: #0f4a96; --seq-300: #1757ac; --seq-400: #2370cd;
+  --seq-500: #338ced; --seq-600: #6aabf1; --seq-700: #9dc8f7;
+  --seq-ink-0: #ffffff; --seq-ink-1: #ffffff; --seq-ink-2: #ffffff; --seq-ink-3: #ffffff;
+  --seq-ink-4: #0b0b0b; --seq-ink-5: #0b0b0b; --seq-ink-6: #0b0b0b;
+
+  --pos-qb-bg: rgba(244, 63, 94, 0.15); --pos-qb-fg: #fda4b4;
+  --pos-rb-bg: rgba(16, 185, 129, 0.15); --pos-rb-fg: #6ee7b7;
+  --pos-wr-bg: rgba(59, 130, 246, 0.17); --pos-wr-fg: #93c5fd;
+  --pos-te-bg: rgba(249, 115, 22, 0.16); --pos-te-fg: #fdba74;
+  --pos-other-bg: rgba(255, 255, 255, 0.07); --pos-other-fg: #9aa1ab;
+}
+
+/* ------------------------------------------------------------------ base */
+html { background: var(--page); }
 body {
-  background: var(--page);
+  min-height: 100vh;
+  background:
+    radial-gradient(1100px 420px at 50% -120px, var(--page-glow), transparent 70%),
+    var(--page);
+  background-repeat: no-repeat;
   color: var(--text-primary);
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
 }
-.card {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-}
-.muted { color: var(--text-secondary); }
-.tabular { font-variant-numeric: tabular-nums; }
-.input {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.45rem 0.7rem;
-  color: var(--text-primary);
-}
-.input:focus { outline: 2px solid var(--series-1); outline-offset: 1px; }
-.btn {
-  background: var(--series-1);
-  color: #fff;
-  border-radius: 8px;
-  padding: 0.5rem 1rem;
-  font-weight: 600;
-}
-.btn:disabled { opacity: 0.5; }
-.tooltip {
-  position: fixed;
-  pointer-events: none;
-  z-index: 50;
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 12px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+::selection { background: var(--accent-soft); }
+
+/* ------------------------------------------------------------------ components */
+/* Components live in a cascade layer so Tailwind utilities on the same element
+   (pl-10, text-right, ...) win over them. Unlayered CSS would beat every utility. */
+@layer components {
+  .card {
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: var(--shadow);
+  }
+  .muted { color: var(--text-secondary); }
+  .faint { color: var(--text-tertiary); }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+  }
+
+  .input {
+    background: var(--surface-1);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    padding: 0.55rem 0.8rem;
+    color: var(--text-primary);
+    transition: border-color 120ms, box-shadow 120ms;
+  }
+  .input::placeholder { color: var(--text-tertiary); }
+  .input:hover { border-color: var(--text-tertiary); }
+  .input:focus, .input:focus-within {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  select.input {
+    appearance: none;
+    padding-right: 2.2rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a9099' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.8rem center;
+    cursor: pointer;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    background: var(--accent);
+    color: #fff;
+    border-radius: 10px;
+    padding: 0.6rem 1.15rem;
+    font-weight: 600;
+    font-size: 0.875rem;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.15);
+    transition: filter 120ms, transform 120ms;
+  }
+  .btn:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  /* Segmented control: a row of options inside one rounded track. */
+  .segmented {
+    display: inline-flex;
+    padding: 3px;
+    gap: 2px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+  }
+  .segmented > button {
+    padding: 0.35rem 0.85rem;
+    border-radius: 8px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    transition: background 120ms, color 120ms;
+  }
+  .segmented > button:hover { color: var(--text-primary); }
+  .segmented > button[aria-selected=true] {
+    background: var(--surface-1);
+    color: var(--text-primary);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  }
+
+  .data-table { width: 100%; font-size: 0.875rem; }
+  .data-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--surface-1);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+  }
+  .data-table tbody tr { border-top: 1px solid var(--grid); transition: background 100ms; }
+  .data-table tbody tr:first-child { border-top: none; }
+  .data-table tbody tr:hover { background: var(--hover); }
+
+  .skeleton {
+    background: linear-gradient(90deg, var(--surface-2) 0%, var(--hover) 50%, var(--surface-2) 100%);
+    background-size: 200% 100%;
+    animation: shimmer 1.4s ease-in-out infinite;
+    border-radius: 8px;
+  }
+  @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  @keyframes fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .fade-up { animation: fade-up 260ms ease-out both; }
+  @media (prefers-reduced-motion: reduce) {
+    .skeleton, .fade-up { animation: none; }
+  }
+
+  .tooltip {
+    position: fixed;
+    pointer-events: none;
+    z-index: 50;
+    background: var(--surface-1);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    padding: 8px 11px;
+    font-size: 12px;
+    box-shadow: var(--shadow-lg);
+  }
 }
