@@ -1,8 +1,8 @@
-"""Write projections for a week to the database (default: the next unplayed week).
+"""Write projections to the database (default: every remaining regular-season week).
 
 Usage:
     python scripts/predict.py
-    python scripts/predict.py --season 2026 --week 14
+    python scripts/predict.py --season 2026 --weeks 14 15
 """
 
 import argparse
@@ -14,11 +14,13 @@ from ffproj.models.predict import run
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--season", type=int)
-    parser.add_argument("--week", type=int)
+    parser.add_argument("--weeks", type=int, nargs="+")
     args = parser.parse_args()
-    proj = run(get_engine(), args.season, args.week)
-    season, week = int(proj["season"].iloc[0]), int(proj["week"].iloc[0])
-    print(f"{len(proj)} projections for {season} week {week}")
+    book = run(get_engine(), args.season, args.weeks)
+    print({w: len(b) for w, b in book.items()}, "projections per week")
+    week = min(book)
+    proj = book[week].reset_index()
+    print(f"\nTop projections, week {week}")
     for pos in ["QB", "RB", "WR", "TE"]:
         top = proj[proj.position == pos].nlargest(5, "mean")
         print(f"\n{pos}")

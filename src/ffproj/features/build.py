@@ -108,21 +108,27 @@ def _game_context(targets: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_features(targets: pd.DataFrame, history: pd.DataFrame, games: pd.DataFrame,
-                   players: pd.DataFrame) -> pd.DataFrame:
+                   players: pd.DataFrame, asof: tuple[int, int] | None = None) -> pd.DataFrame:
     """Attach pre-game features to `targets`.
 
     `targets` needs: player_id, position, season, week, game_id, team, opponent
     (plus the target column if it's training data). `history` comes from `prepare_history`.
+
+    `asof=(season, week)` computes form features as known before that week instead of before
+    each row's own week. Used for rest-of-season projections: week 17 projected from today
+    should use today's form (and not look like the player sat out 3 games).
     """
     tg = targets.copy()
     tg["t"] = _t(tg["season"], tg["week"])
-    tg = tg.sort_values("t")
+    tg["t_join"] = tg["t"] if asof is None else _t(*asof)
+    tg["ref_week"] = tg["week"] if asof is None else asof[1]
+    tg = tg.sort_values("t_join")
 
-    # Player form: latest history row strictly before the target week.
+    # Player form: latest history row strictly before the target (or as-of) week.
     roll = _player_rolling(history).rename(columns={"season": "last_season",
-                                                    "week": "last_week"})
-    roll = roll.sort_values("t")
-    df = pd.merge_asof(tg, roll, on="t", by="player_id", allow_exact_matches=False)
+                                                    "week": "last_week", "t": "t_join"})
+    roll = roll.sort_values("t_join")
+    df = pd.merge_asof(tg, roll, on="t_join", by="player_id", allow_exact_matches=False)
 
     # Season-to-date features only make sense within the same season.
     new_season = df["last_season"] != df["season"]
@@ -131,11 +137,12 @@ def build_features(targets: pd.DataFrame, history: pd.DataFrame, games: pd.DataF
     df.loc[new_season, "games_season"] = 0
     df["games_season"] = df["games_season"].fillna(0)
     df["games_career"] = df["games_career"].fillna(0)
-    df["weeks_since_last_game"] = np.where(new_season, np.nan, df["week"] - df["last_week"])
+    df["weeks_since_last_game"] = np.where(new_season, np.nan,
+                                           df["ref_week"] - df["last_week"])
 
     # Opponent defense vs this position.
-    dfn = _defense_rolling(history).sort_values("t")
-    df = pd.merge_asof(df.sort_values("t"), dfn, on="t", by=["opponent", "position"],
+    dfn = _defense_rolling(history).rename(columns={"t": "t_join"}).sort_values("t_join")
+    df = pd.merge_asof(df.sort_values("t_join"), dfn, on="t_join", by=["opponent", "position"],
                        allow_exact_matches=False)
     df.loc[df["def_season"] != df["season"], "def_std_pts_allowed"] = np.nan
 
@@ -147,7 +154,8 @@ def build_features(targets: pd.DataFrame, history: pd.DataFrame, games: pd.DataF
     df["age"] = (pd.to_datetime(df["game_date"]) - birth).dt.days / 365.25
 
     df["position"] = pd.Categorical(df["position"], categories=["QB", "RB", "WR", "TE"])
-    df = df.drop(columns=["last_season", "last_week", "def_season"]).reset_index(drop=True)
+    df = df.drop(columns=["last_season", "last_week", "def_season", "t_join", "ref_week"])
+    df = df.reset_index(drop=True)
     # Fixed dtypes regardless of input: an int column becomes float as soon as one row is
     # missing, and we want training and inference frames to be identical in schema.
     num = [c for c in feature_columns(df) if c != "position"]

@@ -122,6 +122,8 @@ class Projection(Base):
     season: Mapped[int] = mapped_column(Integer)
     week: Mapped[int] = mapped_column(Integer)
     position: Mapped[str] = mapped_column(String(4))
+    team: Mapped[str | None] = mapped_column(String(4))
+    opponent: Mapped[str | None] = mapped_column(String(4))
     model_version: Mapped[str] = mapped_column(String(32))
     mean: Mapped[float] = mapped_column(Float)
     quantiles: Mapped[dict] = mapped_column(JSON)  # {"0.1": x, "0.5": y, "0.9": z, ...}
