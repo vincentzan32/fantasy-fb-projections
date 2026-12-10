@@ -9,7 +9,7 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY src ./src
 # Editable install keeps PROJECT_ROOT=/app, so model_artifacts/ and alembic.ini resolve.
-RUN pip install --no-cache-dir -e .
+RUN pip install --no-cache-dir -e ".[train]"
 COPY . .
 
 ENV PYTHONUNBUFFERED=1

@@ -23,7 +23,7 @@ from ffproj.ingest.league import (
     parse_league_key,
 )
 from ffproj.ingest.sleeper_players import load_directory
-from ffproj.models.predict import load_book
+from ffproj.models.book import load_book
 from ffproj.simulate.engine import QCOLS
 
 log = logging.getLogger(__name__)
