@@ -9,7 +9,7 @@ default.
 - [x] Design (this doc)
 - [x] Backend: every league endpoint takes `league=`; connect endpoints; scoring detection
 - [x] Per-format features, models and projections (full PPR, half PPR, standard)
-- [ ] Frontend: league switcher and connect dialog; every page league- and format-aware
+- [x] Frontend: league switcher and connect dialog; every page league- and format-aware
 - [ ] Tests (unit, API, integration, e2e), docs, README
 - [ ] Release: all layers green, merge to `main`, CI green
 
