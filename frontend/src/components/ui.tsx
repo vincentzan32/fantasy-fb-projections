@@ -63,13 +63,16 @@ export function EmptyState({ icon, title, children }: { icon: ReactNode; title: 
 // ---------------------------------------------------------------- feedback
 
 export function ErrorBox({ error }: { error: Error }) {
-  const notConfigured = error instanceof ApiError && error.status === 503
+  const status = error instanceof ApiError ? error.status : 0
+  const notConfigured = status === 503
+  // 429: a rate limit (api/ratelimit.py). The server's message says how long to wait.
+  const title = notConfigured ? 'League not connected' : status === 429 ? 'Slow down' : 'Something went wrong'
   return (
     <div className="card flex gap-3 p-4 text-sm" role="alert"
       style={{ borderColor: 'var(--critical)', background: 'var(--critical-soft)' }}>
       <span aria-hidden className="mt-0.5" style={{ color: 'var(--critical)' }}><Icon.alert /></span>
       <div>
-        <strong>{notConfigured ? 'League not connected' : 'Something went wrong'}</strong>
+        <strong>{title}</strong>
         <p className="muted mt-1">{error.message}</p>
         {notConfigured && (
           <p className="muted mt-1">Connect your league with the league button at the top of the page.</p>

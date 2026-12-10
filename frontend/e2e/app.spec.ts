@@ -1,19 +1,22 @@
 import { expect, test, type Page } from '@playwright/test'
 
+type TestPage = Page & { errors: string[]; allowed: string[] }
+
 // Fail any test whose page logs an error or throws: catches broken renders the
 // assertions themselves might not look at.
 test.beforeEach(async ({ page }) => {
-  const errors: string[] = []
-  page.on('pageerror', (e) => errors.push(e.message))
+  const p = page as TestPage
+  p.errors = []
+  // A 404 is expected when a test asks for something that doesn't exist; anything else
+  // (500s, JS errors) fails the test unless the test allows it.
+  p.allowed = ['status of 404']
+  page.on('pageerror', (e) => p.errors.push(e.message))
   page.on('console', (m) => {
-    // A 404 is expected when a test asks for something that doesn't exist; anything else
-    // (500s, JS errors) fails the test.
-    if (m.type() === 'error' && !m.text().includes('status of 404')) errors.push(m.text())
+    if (m.type() === 'error' && !p.allowed.some((a) => m.text().includes(a))) p.errors.push(m.text())
   })
-  ;(page as Page & { errors: string[] }).errors = errors
 })
 test.afterEach(async ({ page }) => {
-  expect((page as Page & { errors: string[] }).errors).toEqual([])
+  expect((page as TestPage).errors).toEqual([])
 })
 
 const rows = (page: Page) => page.locator('table tbody tr')
@@ -121,6 +124,18 @@ test('playoff odds table covers every team and the probabilities add up', async 
   const total = cells.map((c) => parseFloat(c.replace(/[^\d.]/g, ''))).reduce((s, v) => s + v, 0)
   expect(Math.abs(total - 600)).toBeLessThan(3)  // rounding of displayed percents
   await expect(page.getByText('Final seed distribution')).toBeVisible()
+})
+
+test('a rate-limited request says how long to wait', async ({ page }) => {
+  ;(page as TestPage).allowed.push('status of 429')
+  await page.route('**/league/playoff-odds**', (route) => route.fulfill({
+    status: 429, headers: { 'Retry-After': '120' }, contentType: 'application/json',
+    body: JSON.stringify({ detail: "That's a lot of simulations in a short time. Try again in 2 minutes." }),
+  }))
+  await page.goto('/playoffs')
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('Slow down')
+  await expect(alert).toContainText('Try again in 2 minutes.')
 })
 
 test('theme toggle switches between light and dark and persists', async ({ page }) => {
