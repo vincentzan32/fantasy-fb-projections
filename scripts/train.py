@@ -1,0 +1,246 @@
+"""Backtest the model against baselines, write reports/backtest.md, and fit the production model.
+
+Split (time-based, never random):
+    train  2018-2023   fit
+    valid  2024        early stopping + choose global vs per-position model
+    test   2025        touched once, for the reported numbers
+Production model: refit on every completed week (2018 through the current season so far)
+with the iteration counts found by early stopping.
+
+Usage: python scripts/train.py
+"""
+
+import json
+from datetime import date
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
+from ffproj.config import ARTIFACTS_DIR, PROJECT_ROOT, REPORTS_DIR  # noqa: E402
+from ffproj.features.build import feature_columns  # noqa: E402
+from ffproj.models import evaluate as ev  # noqa: E402
+from ffproj.models.baselines import last3_baseline, season_avg_baseline  # noqa: E402
+from ffproj.models.train import QUANTILES, calibrate, fit_model_set  # noqa: E402
+
+TRAIN_END, VALID, TEST = 2023, 2024, 2025
+PRODUCTION_DIR = PROJECT_ROOT / "model_artifacts" / "current"
+Y = "fantasy_points_ppr"
+
+
+def main() -> None:
+    df = pd.read_parquet(ARTIFACTS_DIR / "features.parquet")
+    df["position"] = pd.Categorical(df["position"], categories=["QB", "RB", "WR", "TE"])
+    df["pred_last3"] = last3_baseline(df)
+    df["pred_season_avg"] = season_avg_baseline(df)
+    features = feature_columns(df)
+
+    train = df[df.season <= TRAIN_END]
+    valid = df[df.season == VALID]
+    test = df[df.season == TEST].copy()
+    print(f"train {len(train):,}  valid {len(valid):,}  test {len(test):,}  "
+          f"features {len(features)}")
+
+    # --- Model selection on the validation season -------------------------------------
+    candidates = {}
+    for per_pos in (False, True):
+        name = "per-position" if per_pos else "global"
+        ms = fit_model_set(train, features, per_pos, valid=valid)
+        p = ms.predict(valid)["mean"]
+        candidates[name] = (ms, ev.mae(valid[Y], p))
+        print(f"valid MAE {name}: {candidates[name][1]:.3f}")
+    chosen = min(candidates, key=lambda k: candidates[k][1])
+    ms = candidates[chosen][0]
+    print(f"chosen: {chosen}")
+    offsets = calibrate(ms, valid)
+    print("quantile offsets (from valid):", {k: round(v, 2) for k, v in offsets.items()})
+
+    # --- Test season: evaluated once -----------------------------------------------------
+    preds = ms.predict(test)
+    test["pred_model"] = preds["mean"]
+    for c in preds.columns:
+        if c.startswith("q"):
+            test[c] = preds[c]
+    cols = {"LightGBM": "pred_model", "LightGBM median": "q0.50",
+            "Last-3 avg": "pred_last3",
+            "Season avg": "pred_season_avg"}
+    all_rows = ev.metrics_table(test, cols)
+    rel = test[ev.relevant_mask(test)]
+    rel_rows = ev.metrics_table(rel, cols)
+
+    calib = pd.DataFrame({
+        "quantile": QUANTILES,
+        "observed_share_below": [float(np.mean(test[Y] <= test[f"q{q:.2f}"]))
+                                 for q in QUANTILES],
+        "pinball": [ev.pinball_loss(test[Y], test[f"q{q:.2f}"], q) for q in QUANTILES],
+    })
+    cov80 = ev.coverage(test[Y], test["q0.10"], test["q0.90"])
+    cov50 = ev.coverage(test[Y], test["q0.25"], test["q0.75"])
+
+    write_report(all_rows, rel_rows, calib, cov80, cov50, candidates, chosen, ms, test,
+                 len(features))
+
+    # --- Production fit on every completed week ----------------------------------------
+    rounds = {k: max(50, int(v * 1.1)) for k, v in ms.best_iterations().items()}
+    full = df[df.season >= 2018]
+    prod = fit_model_set(full, features, chosen == "per-position", rounds=rounds)
+    prod.quantile_offsets = offsets  # learned on 2024 by the backtest model
+    version = f"lgbm-{date.today():%Y%m%d}"
+    prod.save(PRODUCTION_DIR)
+    (PRODUCTION_DIR / "version.json").write_text(json.dumps(
+        {"model_version": version, "model_type": chosen, "trained_through":
+         f"{int(full.season.max())} wk {int(full[full.season == full.season.max()].week.max())}",
+         "test_mae": all_rows.query("position=='ALL' and model=='LightGBM'").mae.iloc[0]},
+        indent=2))
+    print(f"saved production model {version} -> {PRODUCTION_DIR}")
+
+
+def _fmt_table(t: pd.DataFrame) -> str:
+    t = t.copy()
+    for c in ("mae", "rmse", "spearman"):
+        t[c] = t[c].map(lambda v: f"{v:.3f}")
+    return t.to_markdown(index=False)
+
+
+def write_report(all_rows, rel_rows, calib, cov80, cov50, candidates, chosen, ms, test,
+                 n_features) -> None:
+    REPORTS_DIR.mkdir(exist_ok=True)
+    _plot_mae(all_rows, rel_rows)
+    _plot_calibration(test, calib)
+    _plot_importance(ms)
+
+    def headline(t):
+        a = t[t.position == "ALL"].set_index("model")
+        m, md = a.loc["LightGBM"], a.loc["LightGBM median"]
+        l3, sa = a.loc["Last-3 avg"], a.loc["Season avg"]
+        best_mae, best_rmse = min(l3.mae, sa.mae), min(l3.rmse, sa.rmse)
+        return (f"- MAE (median model) **{md.mae:.3f}** vs best baseline {best_mae:.3f}: "
+                f"**{(best_mae - md.mae) / best_mae:.1%}** better\n"
+                f"- RMSE (mean model) **{m.rmse:.3f}** vs best baseline {best_rmse:.3f}: "
+                f"**{(best_rmse - m.rmse) / best_rmse:.1%}** better\n"
+                f"- Weekly within-position Spearman **{m.spearman:.3f}** vs "
+                f"{l3.spearman:.3f} (last-3) / {sa.spearman:.3f} (season avg)")
+
+    cand = "\n".join(f"| {k} | {v[1]:.3f} |" for k, v in candidates.items())
+    md = f"""# Backtest report
+
+Generated {date.today():%Y-%m-%d} by `scripts/train.py`.
+
+## Setup
+- **Target:** full-PPR fantasy points for one player in one regular-season game.
+- **Split (time-based):** train 2018-{TRAIN_END}, validate {VALID}, test {TEST}.
+  The test season is used once, for the numbers below.
+- **Features:** {n_features}, all computed from games strictly before the predicted week
+  (enforced by `tests/test_features.py::test_no_leakage...`).
+- **Rows:** every player-game where the player recorded a stat. The model predicts points
+  *given that the player plays*; injuries/inactives are not modelled.
+
+## Model selection (validation season {VALID}, mean-model MAE)
+| model | valid MAE |
+|---|---|
+{cand}
+
+Chosen: **{chosen}**.
+
+## Test season {TEST}: all player-games
+{headline(all_rows)}
+
+{_fmt_table(all_rows)}
+
+## Test season {TEST}: fantasy-relevant players
+Top {ev.RELEVANT_PER_WEEK} per position each week, ranked by the pre-game season-average
+baseline (selection never looks at the outcome).
+
+{headline(rel_rows)}
+
+{_fmt_table(rel_rows)}
+
+![MAE by position](mae_by_position.png)
+
+**Which point estimate?** The mean model (L2 loss) is the projection the app shows and the
+simulations use, because expected points are what add up across a lineup. Fantasy points
+are right-skewed, so the mean sits above the median; that costs some MAE, which is why the
+median model (q0.50) is listed for an apples-to-apples MAE comparison.
+
+## Uncertainty (quantile regression + conformal calibration)
+Quantile models are shifted by per-quantile offsets learned on the {VALID} validation
+season (`ffproj.models.train.calibrate`), then evaluated on {TEST}.
+If the quantiles are calibrated, the share of outcomes at or below the q-th quantile is q.
+
+{calib.assign(observed_share_below=calib.observed_share_below.map("{:.3f}".format),
+              pinball=calib.pinball.map("{:.3f}".format)).to_markdown(index=False)}
+
+- 80% interval (q10-q90) coverage: **{cov80:.1%}** (target 80%)
+- 50% interval (q25-q75) coverage: **{cov50:.1%}** (target 50%)
+
+![Calibration](calibration.png)
+
+## Feature importance (gain, mean model)
+![Feature importance](feature_importance.png)
+"""
+    (REPORTS_DIR / "backtest.md").write_text(md, encoding="utf-8")
+    print(md)
+
+
+def _plot_mae(all_rows, rel_rows):
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4), sharey=True)
+    for ax, t, title in [(axes[0], all_rows, "All player-games"),
+                         (axes[1], rel_rows, "Fantasy-relevant")]:
+        piv = t.pivot(index="position", columns="model", values="mae")
+        piv = piv.loc[["ALL", "QB", "RB", "WR", "TE"],
+                      ["Last-3 avg", "Season avg", "LightGBM"]]
+        piv.plot.bar(ax=ax, color=["#b0b7c3", "#7a8699", "#2563eb"], rot=0, width=0.8)
+        ax.set_title(title)
+        ax.set_xlabel("")
+        ax.set_ylabel("MAE (fantasy points)")
+        ax.grid(axis="y", alpha=0.3)
+        ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(REPORTS_DIR / "mae_by_position.png", dpi=120)
+    plt.close(fig)
+
+
+def _plot_calibration(test, calib):
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+    bins = pd.qcut(test["pred_model"], 10, duplicates="drop")
+    g = test.groupby(bins, observed=True).agg(pred=("pred_model", "mean"), actual=(Y, "mean"))
+    ax = axes[0]
+    ax.plot(g.pred, g.actual, "o-", color="#2563eb")
+    lim = [0, max(g.pred.max(), g.actual.max()) * 1.05]
+    ax.plot(lim, lim, "--", color="#9ca3af")
+    ax.set(title="Mean projection: predicted vs actual (deciles)", xlabel="Predicted",
+           ylabel="Actual mean")
+    ax = axes[1]
+    ax.plot(calib["quantile"], calib["observed_share_below"], "o-", color="#2563eb")
+    ax.plot([0, 1], [0, 1], "--", color="#9ca3af")
+    ax.set(title="Quantile calibration", xlabel="Nominal quantile",
+           ylabel="Observed share below")
+    for a in axes:
+        a.grid(alpha=0.3)
+        a.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(REPORTS_DIR / "calibration.png", dpi=120)
+    plt.close(fig)
+
+
+def _plot_importance(ms):
+    if ms.per_position:
+        imp = sum(pd.Series(ms.boosters[(p, "mean")].feature_importance("gain"),
+                            index=ms.features) for p in ("QB", "RB", "WR", "TE"))
+    else:
+        imp = pd.Series(ms.boosters["mean"].feature_importance("gain"), index=ms.features)
+    imp = (imp / imp.sum()).sort_values().tail(20)
+    fig, ax = plt.subplots(figsize=(7, 6))
+    imp.plot.barh(ax=ax, color="#2563eb")
+    ax.set(title="Top 20 features (share of total gain)", xlabel="")
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(REPORTS_DIR / "feature_importance.png", dpi=120)
+    plt.close(fig)
+
+
+if __name__ == "__main__":
+    main()
