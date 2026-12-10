@@ -14,8 +14,9 @@ simulation, built for an 8-team full-PPR Sleeper league (ESPN is supported too).
 - **Start/sit:** the probability that player A outscores player B, from 10,000 simulated games.
 - **Trade evaluator:** simulated rest-of-season points and playoff odds for both teams,
   before vs. after a trade.
-- **Playoff odds:** simulates the rest of the league's schedule 10,000 times using real
-  rosters, records, and the league's tiebreaker.
+- **Playoff and championship odds:** simulates the rest of the league's schedule and its
+  playoff bracket 10,000 times, using real rosters, records and the league's tiebreaker.
+  Completed playoff weeks use the league's actual scores.
 
 ## Results (held-out 2025 season)
 
@@ -23,18 +24,20 @@ The model was trained on 2018–2023, tuned on 2024, and evaluated **once** on 2
 
 | Position | Model MAE | Last-3 MAE | Season-avg MAE | Model RMSE | Best baseline RMSE | Model Spearman | Best baseline Spearman |
 |---|---|---|---|---|---|---|---|
-| **All** | **4.10** | 4.69 | 4.45 | **5.95** | 6.39 | **0.64** | 0.59 |
-| QB | **6.16** | 6.95 | 6.75 | **7.76** | 8.74 | **0.52** | 0.44 |
+| **All** | **4.10** | 4.68 | 4.44 | **5.94** | 6.38 | **0.64** | 0.59 |
+| QB | **6.07** | 6.86 | 6.63 | **7.68** | 8.65 | **0.53** | 0.44 |
 | RB | **4.10** | 4.66 | 4.31 | **6.11** | 6.40 | **0.73** | 0.71 |
-| WR | **3.96** | 4.54 | 4.38 | **5.76** | 6.19 | **0.66** | 0.61 |
-| TE | **3.32** | 3.85 | 3.59 | **4.97** | 5.25 | **0.64** | 0.59 |
+| WR | **3.97** | 4.53 | 4.38 | **5.77** | 6.18 | **0.66** | 0.61 |
+| TE | **3.33** | 3.85 | 3.59 | **4.95** | 5.25 | **0.64** | 0.59 |
 
-- **MAE 7.9% and RMSE 6.9% better than the best baseline.** Among fantasy-relevant
-  players (roughly the startable pool each week), MAE is 8.2% better.
+Points use the league's scoring (full PPR, interceptions −1).
+
+- **MAE 7.6% and RMSE 6.9% better than the best baseline.** Among fantasy-relevant
+  players (roughly the startable pool each week), MAE is 8.0% better.
 - **Spearman** is the rank correlation within position each week. It matters most for
   start/sit, which is a ranking problem.
-- **Uncertainty is calibrated:** the 80% interval contains 79.7% of actual 2025 outcomes,
-  and the 50% interval contains 49.9%.
+- **Uncertainty is calibrated:** the 80% interval contains 80.1% of actual 2025 outcomes,
+  and the 50% interval contains 50.9%.
 - MAE is reported for the median model and RMSE for the mean model, because each model
   minimizes that metric (explained below).
 
@@ -71,6 +74,9 @@ frontend/    React + TypeScript + Tailwind, hand-built SVG charts
 ## Design decisions
 
 ### Data
+- **Scoring matches the league:** standard full PPR, except interceptions are −1 (as in the
+  league's Sleeper settings). It's configured once (`config.LEAGUE_SCORING`) and used for
+  stored points, training and projections. The Sleeper loader flags any setting that differs.
 - **Fantasy points are computed from raw stats, not taken on trust.** The audit against
   nflverse's `fantasy_points_ppr` found 19 mismatches in 52,140 rows. Every one is +6
   points from a fumble-recovery TD by an offensive player, which nflverse leaves out and
@@ -102,7 +108,7 @@ drift between training and serving, and a test checks this too. Features include
 - **One global LightGBM model with position as a feature**, rather than four per-position
   models. It gets 4× the data, and signals like snap share and implied totals mean the same
   thing at every position. Per-position models were also trained, and the global model won
-  on the validation season (MAE 4.449 vs 4.461), so it was kept.
+  on the validation season (MAE 4.445 vs 4.449), so it was kept.
 - **Time-based split only** (train 2018–23 / validate 2024 / test 2025). A random split
   would leak future information into training through rolling features and league trends.
 - **Mean vs. median:** fantasy points are right-skewed, so the mean (minimizes squared
@@ -114,7 +120,7 @@ drift between training and serving, and a test checks this too. Features include
   distribution per position. A boom-or-bust WR gets a wider band than a steady QB.
 - **Conformal calibration:** out of sample the raw quantiles were slightly too narrow (77%
   coverage for a nominal 80%). Each quantile is shifted by the q-th quantile of its
-  residuals on the 2024 validation season. That brought 2025 coverage to 79.7%.
+  residuals on the 2024 validation season. That brought 2025 coverage to 80.1%.
 
 ### Simulation
 - **Sampling:** the 7 quantiles define a piecewise-linear inverse CDF, sampled with
@@ -127,6 +133,9 @@ drift between training and serving, and a test checks this too. Features include
 - **Rest-of-season projections** use form "as of now" with each future week's opponent,
   Vegas line and bye (`build_features(..., asof=...)`). Without that, week 17 would look
   like the player had missed three games.
+- **Playoff bracket:** brackets are encoded as data (seeds, or "winner of game k"), with no
+  reseeding and higher seed winning ties, which are Sleeper's defaults. All 10,000 brackets
+  are simulated at once with numpy indexing. Weeks already played use real scores.
 - **Deterministic:** everything is seeded, and tests assert identical output for a fixed
   seed and that probabilities sum correctly (playoff odds sum to the number of playoff
   spots, and each team's seed distribution sums to 1).
