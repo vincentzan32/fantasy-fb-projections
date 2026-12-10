@@ -16,8 +16,8 @@ Each item lands on its own branch, merged into `dev` with ruff and tests passing
 - [x] 2. Advisor: 2-team trades
 - [x] 2. Advisor: 3-way trades
 - [x] 2. Advisor: drafted trade messages
-- [ ] 3. API: `GET /advisor/{team_id}` (cached) and `POST /advisor/chat`
-- [ ] 4. LLM: provider interface (Gemini, Claude, fake) with function calling and error handling
+- [x] 3. API: `GET /advisor/{team_id}` (cached) and `POST /advisor/chat`
+- [x] 4. LLM: provider interface (Gemini, Claude, fake) with function calling and error handling
 - [ ] 5. Frontend: Advisor page (cards, copy buttons, chat panel)
 - [ ] 6. Tests: unit, API (fake LLM), integration (real data), Playwright (fake provider)
 - [ ] 6. Release: all layers green, merge to `main`, CI green
@@ -137,6 +137,52 @@ a week-16 bye), and IR stashes judged by per-game average looked too good. Missi
 are now filled with each team's average implied total from its earlier games that season,
 combined into a total and spread the same way real lines are. Weeks 14-18 now average
 15.9 / 16.5 / 16.4 / 16.3 / 16.3. `form_scale` stays as a guard.
+
+### API
+
+- `GET /advisor/teams`: the league's teams plus `default_team_id`, from `MY_TEAM` (team name
+  or manager name, any case).
+- `GET /advisor/{team_id}`: the whole report, typed with Pydantic schemas (visible at
+  `/docs`). It's cached by projection batch, team, and a fingerprint of the league (rosters,
+  lineups, IR, records, week). Keying on projections alone would keep showing a player you
+  just dropped until the next weekly predict. The first request takes about 8 s (league fetch,
+  simulations) and repeats about 0.4 s. One lock means two tabs never compute the same report
+  twice.
+- `POST /advisor/chat` `{team_id, message, history}` returns `{reply, tools_used, provider,
+  model}`. 429 "Advisor is busy, try again in a minute." when the LLM is rate limited or
+  overloaded, 503 when no key is set, 502 for other LLM failures. Without a key, everything
+  else still works.
+
+### Chat (`advisor/llm.py`, `advisor/chat.py`)
+
+- **The LLM explains; it never computes.** Its instructions include a compact JSON summary of
+  the cached report (top 3 per section, odds as percentages), and it can call five tools that
+  run our code: `get_recommendations(section)`, `compare_players(a, b, week)` (start/sit
+  simulation), `evaluate_trade(give, get)` (full-league simulation with the realism rules),
+  `get_playoff_odds()`, and `get_player(name)` (weekly projections, Sleeper injury status,
+  who rosters him). The prompt requires every number to come from those, and tool errors
+  come back as `{"error": ...}` so the model can explain them ("Ja'Marr Chase isn't on your
+  team").
+- **At most two LLM calls per question.** Call 1 may ask for tools (up to 4 run; any extra
+  call still gets an error result, since both APIs need a result for every call). Call 2
+  answers with tool calling switched off (`mode=NONE` / `tool_choice: none`). With the
+  summary in the prompt, many questions are answered in one call.
+- **Provider-agnostic.** `Provider.generate(system, history, tools, allow_tools)` over a
+  neutral history (user / assistant / tool results). Each provider replays its own raw
+  assistant turn unchanged within a request, since Gemini thought signatures and Claude
+  thinking blocks must come back as they were sent.
+  - **Gemini** (`google-genai`): default model `gemini-3.5-flash`, the newest Flash that
+    answered on the key's free tier (3.7 and 3.8 Flash returned "high demand" 503s when I
+    tested). Override with `GEMINI_MODEL`. 429 and 503 map to "busy".
+  - **Claude** (`anthropic`): `ANTHROPIC_MODEL` defaults to `claude-opus-5-5`, at low effort
+    for short chat answers. Server-side refusal fallback is on
+    (`server-side-fallback-2026-07-01`, `fallbacks="default"`), and 429/529 map to "busy".
+    Not exercised live yet (no key).
+  - **Fake**: picks a tool by keyword and summarizes its result. It's used by the unit/API
+    tests and the Playwright run (`LLM_PROVIDER=fake`), so CI never touches the network or
+    quota.
+- Keys live in Settings (`.env`) and are only read by the backend. History from the browser
+  is plain text (last 10 turns); messages are capped at 1,000 characters.
 
 ## Design and tradeoffs (continued)
 
