@@ -44,7 +44,10 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["db: tests that need a running Postgres (TEST_DATABASE_URL)"]
+markers = [
+    "db: tests that need a running Postgres (TEST_DATABASE_URL)",
+    "integration: real database, model and league API together (skip without data)",
+]
 
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI's dependency-injection pattern puts these calls in argument defaults by design.

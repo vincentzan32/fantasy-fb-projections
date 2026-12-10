@@ -190,7 +190,18 @@ uvicorn ffproj.api.main:app --reload             # API on :8000, docs at /docs
 cd frontend && npm install && npm run dev        # app on :5173
 ```
 
-Tests: `pytest` (database tests skip if Postgres isn't running). Lint: `ruff check .`
+### Testing
+
+Three layers, each assuming the one below works:
+
+| Layer | Command | What it covers |
+|---|---|---|
+| Unit | `pytest -m "not integration"` | Scoring on hand-checked examples, cleaning, the leakage test, model routing, simulation determinism, league parsing, API with a fake service, idempotent upserts |
+| Integration | `pytest -m integration` | The real database, model files, Sleeper league and FastAPI app together: unique natural keys, every team playing each week is projected, sane quantiles, every endpoint on real data, migrations up/down/up (on the test DB only) |
+| End-to-end | `cd frontend && npm run e2e` | A real browser (installed Edge via Playwright) through every page: filters, search, start/sit, trade, playoff odds, theme. Fails on any console error |
+
+`pytest` runs the first two; integration tests skip when the app database has no
+projections (as in CI). End-to-end tests need both servers running. Lint: `ruff check .`
 
 ### Connecting your league
 **Sleeper** has a public API, so all it needs is your league ID: the number in
