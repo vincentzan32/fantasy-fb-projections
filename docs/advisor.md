@@ -129,11 +129,14 @@ for the real league at 20,000 simulations.
   ones. The pitch is about the other manager's gain, never mine, and is honest when the
   trade is about even for them. Nothing is ever sent.
 
-**Known issue found while building this:** projections for weeks without Vegas lines yet
-(16+) are about 25% lower across the board, because the model sees missing betting lines.
-Within a week every player is affected alike, but comparisons across weeks are skewed (a
-week-15 bye costs more than a week-16 bye). `form_scale` keeps IR-stash estimates on the
-same scale. Fixed in `fix/future-week-lines` (see below).
+**Projection bug found while building this (fixed in `fix/future-week-lines`):**
+projections for weeks without Vegas lines yet (16+) were about 25% lower across the board
+(top-60 average 12.3 vs 16.4), because the model, trained on games that all had lines, read
+"no line" as a bad sign. Comparisons across weeks were skewed (a week-15 bye cost more than
+a week-16 bye), and IR stashes judged by per-game average looked too good. Missing lines
+are now filled with each team's average implied total from its earlier games that season,
+combined into a total and spread the same way real lines are. Weeks 14-18 now average
+15.9 / 16.5 / 16.4 / 16.3 / 16.3. `form_scale` stays as a guard.
 
 ## Design and tradeoffs (continued)
 
