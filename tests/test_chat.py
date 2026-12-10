@@ -163,6 +163,73 @@ def test_gemini_rate_limit_becomes_busy():
         p.generate("sys", [{"role": "user", "text": "hi"}], chat.TOOLS)
 
 
+def gemini_with(busy: set[str]):
+    """A GeminiProvider whose client answers 'from <model>' unless the model is busy (503).
+    Records which models were tried."""
+    from google.genai import errors, types
+
+    tried = []
+
+    def generate_content(model, contents, config):
+        tried.append(model)
+        if model in busy:
+            raise errors.APIError(503, {"error": {"message": "high demand",
+                                                  "status": "UNAVAILABLE"}})
+        part = types.Part(text=f"from {model}")
+        return SimpleNamespace(candidates=[SimpleNamespace(
+            content=types.Content(role="model", parts=[part]))])
+
+    p = llm.GeminiProvider("test-key", "main", ["lite", "main", ""])
+    p.client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
+    return p, tried
+
+
+def test_gemini_falls_back_to_the_next_model_when_busy():
+    p, tried = gemini_with(busy={"main"})
+    assert p.fallbacks == ["lite"]  # duplicates of the main model and blanks dropped
+    turn = p.generate("sys", [{"role": "user", "text": "hi"}], chat.TOOLS)
+    assert tried == ["main", "lite"]
+    assert (turn.text, turn.model) == ("from lite", "lite")
+
+    p, tried = gemini_with(busy={"main", "lite"})
+    with pytest.raises(llm.LLMBusy):
+        p.generate("sys", [{"role": "user", "text": "hi"}], chat.TOOLS)
+    assert tried == ["main", "lite"]
+
+
+def test_gemini_follow_up_stays_on_the_model_that_made_the_tool_call():
+    from google.genai import types
+
+    raw = types.Content(role="model", parts=[types.Part(text="calling a tool")])
+    history = [{"role": "user", "text": "hi"},
+               {"role": "assistant", "text": "", "tool_calls": [], "raw": raw,
+                "provider": "gemini", "model": "lite"},
+               {"role": "tool", "results": []}]
+    p, tried = gemini_with(busy=set())
+    assert p.generate("sys", history, chat.TOOLS).model == "lite"
+    assert tried == ["lite"]  # main isn't free to take over mid-question
+
+    p, tried = gemini_with(busy={"lite"})
+    with pytest.raises(llm.LLMBusy):
+        p.generate("sys", history, chat.TOOLS)
+    assert tried == ["lite"]
+
+
+def test_answer_reports_the_model_that_actually_answered(tools):
+    class Lite:
+        name, model = "gemini", "main"
+
+        def generate(self, system, history, tools, allow_tools=True):
+            if allow_tools:
+                return Turn(text="", tool_calls=[ToolCall("get_playoff_odds", {}, "1")],
+                            model="lite")
+            assert history[-2]["model"] == "lite"  # the tool-call turn records its model
+            return Turn(text="done", model="lite")
+
+    r = chat.answer(Lite(), tools, "my odds?")
+    assert (r["reply"], r["model"]) == ("done", "lite")
+
+
 # ----------------------------------------------------------------- endpoint
 @pytest.fixture
 def chat_client(monkeypatch, fast_sims):

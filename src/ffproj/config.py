@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     llm_provider: str = "gemini"      # "gemini", "anthropic" or "fake"
     gemini_api_key: str = ""
     gemini_model: str = ""            # blank: the default in advisor/llm.py
+    # Comma-separated models tried in order when the main one returns 429/503. On the free
+    # tier the full Flash models often answer "high demand" while Flash-Lite has room.
+    # Set it empty to turn fallback off.
+    gemini_fallback_models: str = "gemini-3.5-flash-lite"
     anthropic_api_key: str = ""
     anthropic_model: str = ""
 
