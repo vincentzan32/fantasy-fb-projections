@@ -231,8 +231,8 @@ class Service:
         """The configured LLM provider (client reused across requests). Raises
         llm.LLMNotConfigured when the provider's key is missing."""
         st = get_settings()
-        key = (st.llm_provider, st.gemini_api_key, st.gemini_model, st.anthropic_api_key,
-               st.anthropic_model)
+        key = (st.llm_provider, st.gemini_api_key, st.gemini_model, st.gemini_fallback_models,
+               st.anthropic_api_key, st.anthropic_model)
         if self._provider is None or self._provider[0] != key:
             self._provider = (key, llm.get_provider(st))
         return self._provider[1]

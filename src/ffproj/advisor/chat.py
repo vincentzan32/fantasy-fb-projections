@@ -390,7 +390,8 @@ def answer(provider: Provider, tools: AdvisorTools, message: str,
     used = []
     if not first.tool_calls:
         return {"reply": first.text or "Sorry, I don't have an answer for that.",
-                "tools_used": used, "provider": provider.name, "model": provider.model}
+                "tools_used": used, "provider": provider.name,
+                "model": first.model or provider.model}
 
     results = []
     for i, call in enumerate(first.tool_calls):
@@ -401,9 +402,10 @@ def answer(provider: Provider, tools: AdvisorTools, message: str,
             res = {"error": "too many tool calls in one turn; answer with what you have"}
         results.append((ToolCall(call.name, call.args, call.id), res))
     convo.append({"role": "assistant", "text": first.text, "tool_calls": first.tool_calls,
-                  "raw": first.raw, "provider": provider.name})
+                  "raw": first.raw, "provider": provider.name, "model": first.model})
     convo.append({"role": "tool", "results": results})
 
     second = provider.generate(system, convo, TOOLS, allow_tools=False)
     return {"reply": second.text or "Sorry, I couldn't put an answer together.",
-            "tools_used": used, "provider": provider.name, "model": provider.model}
+            "tools_used": used, "provider": provider.name,
+            "model": second.model or provider.model}
