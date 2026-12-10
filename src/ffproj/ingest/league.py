@@ -149,7 +149,8 @@ def demo_league(book: dict, season: int, n_teams: int = 8, reg_weeks: int = 16,
              for i in range(n_teams)]
     return League(name="Demo League", season=season, current_week=current,
                   regular_season_weeks=max(reg_weeks, current), playoff_teams=playoff_teams,
-                  teams=teams, schedule=schedule)
+                  teams=teams, schedule=schedule,
+                  playoff_weeks=[max(reg_weeks, current) + 1, max(reg_weeks, current) + 2])
 
 
 # ----------------------------------------------------------------------------- Sleeper
@@ -158,9 +159,24 @@ SLEEPER_API = "https://api.sleeper.app/v1"
 # Sleeper's roster_positions labels already match our slot names; bench/IR/taxi/IDP ignored.
 SLEEPER_SLOTS = {"QB", "RB", "WR", "TE", "FLEX", "WRRB_FLEX", "REC_FLEX", "SUPER_FLEX",
                  "K", "DEF"}
-# Scoring the model assumes (full PPR, 4-pt passing TD). Sleeper key -> expected points.
-EXPECTED_SCORING = {"rec": 1.0, "pass_td": 4.0, "rush_td": 6.0, "rec_td": 6.0,
-                    "pass_yd": 0.04, "rush_yd": 0.1, "rec_yd": 0.1, "pass_int": -2.0}
+# Sleeper scoring key -> our ScoringRules field, for checking the league matches config.
+SLEEPER_SCORING_KEYS = {
+    "rec": "receptions", "pass_td": "passing_tds", "rush_td": "rushing_tds",
+    "rec_td": "receiving_tds", "pass_yd": "passing_yards", "rush_yd": "rushing_yards",
+    "rec_yd": "receiving_yards", "pass_int": "passing_interceptions",
+    "fum_lost": "fumbles_lost", "pass_2pt": "passing_2pt_conversions",
+    "rush_2pt": "rushing_2pt_conversions", "rec_2pt": "receiving_2pt_conversions",
+}
+
+
+def sleeper_playoff_weeks(league: dict) -> list[int]:
+    """One week per bracket round, starting at playoff_week_start ([] if unsupported)."""
+    s = league.get("settings") or {}
+    rounds = {4: 2, 6: 3, 8: 3}.get(int(s.get("playoff_teams") or 0))
+    if rounds is None or int(s.get("playoff_round_type") or 0) != 0:
+        return []  # two-week rounds/championships aren't modelled
+    start = int(s.get("playoff_week_start") or 15)
+    return list(range(start, start + rounds))
 
 
 def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
@@ -168,8 +184,9 @@ def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
                         players: pd.DataFrame) -> tuple[League, list[dict]]:
     """Convert raw Sleeper API JSON into our League. Pure function (no network).
 
-    `matchups` maps week -> the /matchups/{week} response for every regular-season week we
-    need. Teams sharing a `matchup_id` in a week play each other.
+    `matchups` maps week -> the /matchups/{week} response for every week we need:
+    remaining regular-season weeks (teams sharing a `matchup_id` play each other) and
+    completed playoff weeks (their `points` become actual scores in the bracket sim).
     """
     by_sleeper = {str(s): g for s, g in zip(players["sleeper_id"], players["gsis_id"],
                                             strict=True)
@@ -203,8 +220,14 @@ def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
                           losses=int(st.get("losses", 0)), ties=int(st.get("ties", 0)),
                           points_for=round(pf, 2)))
 
+    s = league.get("settings") or {}
+    reg_end = int(s.get("playoff_week_start") or 15) - 1
+    playoff_weeks = sleeper_playoff_weeks(league)
+    actual = {(str(m["roster_id"]), w): float(m.get("points") or 0.0)
+              for w in playoff_weeks if w < nfl_week for m in matchups.get(w, [])}
+
     schedule = []
-    for week in sorted(matchups):
+    for week in sorted(w for w in matchups if w <= reg_end):
         pairs: dict[int, list[str]] = {}
         for m in matchups[week]:
             if m.get("matchup_id") is not None:
@@ -218,18 +241,20 @@ def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
         if pos in SLEEPER_SLOTS:
             slots[pos] = slots.get(pos, 0) + 1
 
-    s = league.get("settings") or {}
-    reg_end = int(s.get("playoff_week_start") or 15) - 1
     lg = League(
         name=league.get("name", "Sleeper league"), season=int(league.get("season", 0)),
         current_week=max(1, nfl_week), regular_season_weeks=reg_end,
         playoff_teams=int(s.get("playoff_teams") or 4), teams=teams, schedule=schedule,
         slots=slots or dict(DEFAULT_SLOTS), tiebreaker="points_for", unavailable_now=out_now,
+        playoff_weeks=playoff_weeks, actual_scores=actual,
     )
     scoring = league.get("scoring_settings") or {}
-    lg.notes = [f"League scores {k}={scoring[k]} but projections assume {v}"
-                for k, v in EXPECTED_SCORING.items()
-                if k in scoring and abs(float(scoring[k]) - v) > 1e-9]
+    rules = get_settings().scoring
+    lg.notes = []
+    for key, field_name in SLEEPER_SCORING_KEYS.items():
+        ours = getattr(rules, field_name)
+        if key in scoring and abs(float(scoring[key]) - ours) > 1e-9:
+            lg.notes.append(f"League scores {key}={scoring[key]} but projections assume {ours}")
     return lg, unmatched
 
 
@@ -249,7 +274,8 @@ def fetch_sleeper(league_id: str, players: pd.DataFrame) -> tuple[League, list[d
         reg_end = int((league.get("settings") or {}).get("playoff_week_start") or 15) - 1
         same_season = str(state.get("season")) == str(league.get("season"))
         nfl_week = int(state.get("week") or 1) if same_season else reg_end + 1
-        weeks = range(max(1, nfl_week), reg_end + 1)
+        weeks = list(range(max(1, nfl_week), reg_end + 1))
+        weeks += [w for w in sleeper_playoff_weeks(league) if w < nfl_week]  # finished rounds
         matchups = {w: get(f"/league/{league_id}/matchups/{w}") or [] for w in weeks}
     return league_from_sleeper(league, rosters, users, matchups, nfl_week, players)
 

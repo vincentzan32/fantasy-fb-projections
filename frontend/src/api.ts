@@ -77,6 +77,8 @@ export interface TeamOdds {
   expected_seed: number
   ros_points_mean: number
   seed_dist: number[]
+  finals_prob: number | null
+  champion_prob: number | null
 }
 
 export interface PlayoffOdds {
@@ -86,6 +88,7 @@ export interface PlayoffOdds {
   playoff_teams: number
   tiebreaker: string
   n_sims: number
+  playoff_weeks: number[]
   teams: TeamOdds[]
 }
 
@@ -98,6 +101,8 @@ export interface TradeSide {
   playoff_prob_before: number
   playoff_prob_after: number
   playoff_prob_delta: number
+  champion_prob_before: number | null
+  champion_prob_after: number | null
 }
 export interface TradeResult { team_a: TradeSide; team_b: TradeSide; weeks: number[]; n_sims: number }
 

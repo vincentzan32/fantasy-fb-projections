@@ -12,7 +12,7 @@ import logging
 import nflreadpy as nfl
 import pandas as pd
 
-from ffproj.config import ARTIFACTS_DIR, HISTORY_SEASONS
+from ffproj.config import ARTIFACTS_DIR, HISTORY_SEASONS, ScoringRules, get_settings
 from ffproj.db.models import Game, Player, PlayerWeek, RosterWeek, SnapCount
 from ffproj.db.session import get_engine
 from ffproj.db.upsert import upsert_df
@@ -41,15 +41,19 @@ def run(seasons: list[int], refresh: bool = False, refresh_current: bool = False
     sched_raw = load("schedules")
     directory = load_players(refresh=refresh or refresh_current)
 
-    player_weeks = clean.clean_player_weeks(stats_raw)
+    # Stored points use the league's scoring (config.LEAGUE_SCORING).
+    player_weeks = clean.clean_player_weeks(stats_raw, get_settings().scoring)
     roster_weeks = clean.clean_roster_weeks(rosters_raw)
-    ids = set(player_weeks["player_id"]) | set(roster_weeks["player_id"])
+    # Kickers go in the players table (not player_weeks) so league rosters can recognise them.
+    kickers = set(rosters_raw.loc[rosters_raw["position"] == "K", "gsis_id"].dropna())
+    ids = set(player_weeks["player_id"]) | set(roster_weeks["player_id"]) | kickers
     players = clean.clean_players(directory, rosters_raw, ids)
     snaps, match_rate = clean.clean_snap_counts(snaps_raw, players)
     games = clean.clean_games(sched_raw)
 
-    # Scoring audit: write every disagreement with nflverse to a CSV for inspection.
-    mismatches = compare_to_nflverse(player_weeks)
+    # Scoring audit: our standard-PPR calculation vs nflverse's column, so the audit checks
+    # the arithmetic regardless of league-specific rules. Disagreements go to a CSV.
+    mismatches = compare_to_nflverse(clean.clean_player_weeks(stats_raw, ScoringRules()))
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     mismatches.to_csv(ARTIFACTS_DIR / "scoring_mismatches.csv", index=False)
 
