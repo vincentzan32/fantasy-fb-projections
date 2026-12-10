@@ -1,5 +1,6 @@
 """Data access for the API. Projections are read from Postgres and cached in memory until the
-weekly job writes a newer batch (detected via max(created_at))."""
+weekly job writes a newer batch (detected via max(created_at)). There is one projection book
+per scoring format (ppr, half, std); a league uses the one for its format."""
 
 import logging
 import re
@@ -13,7 +14,7 @@ from sqlalchemy import Engine, text
 from ffproj.advisor import chat, llm
 from ffproj.advisor.context import AdvisorContext, build_context
 from ffproj.advisor.report import advise
-from ffproj.config import get_settings
+from ffproj.config import DEFAULT_FORMAT, SCORING_FORMATS, get_settings
 from ffproj.ingest.league import (
     default_league_key,
     demo_league,
@@ -52,11 +53,11 @@ class Service:
     def __init__(self, engine: Engine | None):
         self.engine = engine
         self._lock = threading.Lock()
-        self._book_key = None
-        self._book: dict[int, pd.DataFrame] = {}
+        self._book_keys: dict[str, tuple] = {}            # format -> batch key
+        self._books: dict[str, dict[int, pd.DataFrame]] = {}  # format -> {week: frame}
         self._players: pd.DataFrame | None = None
         self._directory: tuple[float, pd.DataFrame | None] | None = None
-        self._form: dict[int, pd.DataFrame] = {}
+        self._form: dict[tuple, pd.DataFrame] = {}
         self._advice: dict[tuple, dict] = {}
         self._advice_lock = threading.Lock()
         self._provider: tuple[tuple, llm.Provider] | None = None
@@ -66,18 +67,27 @@ class Service:
         with self.engine.connect() as conn:
             return conn.execute(text(sql), params).scalar()
 
-    def projection_status(self) -> tuple[int | None, list[int], str | None, str | None]:
-        """(season, weeks with projections, model_version, updated_at) of the stored batch."""
+    def projection_status(self, scoring: str = DEFAULT_FORMAT
+                          ) -> tuple[int | None, list[int], str | None, str | None]:
+        """(season, weeks with projections, model_version, updated_at) of the stored batch
+        in one scoring format."""
         with self.engine.connect() as conn:
             row = conn.execute(text(
                 "select season, max(model_version), max(created_at) from projections "
-                "group by season order by season desc limit 1")).first()
+                "where scoring = :f group by season order by season desc limit 1"),
+                {"f": scoring}).first()
             if row is None:
                 return None, [], None, None
             weeks = [r[0] for r in conn.execute(text(
-                "select distinct week from projections where season = :s order by week"),
-                {"s": row[0]})]
+                "select distinct week from projections where season = :s and scoring = :f "
+                "order by week"), {"s": row[0], "f": scoring})]
         return int(row[0]), weeks, row[1], str(row[2])
+
+    def scoring_formats(self) -> list[str]:
+        """Scoring formats with stored projections."""
+        with self.engine.connect() as conn:
+            have = {r[0] for r in conn.execute(text("select distinct scoring from projections"))}
+        return [f for f in SCORING_FORMATS if f in have]
 
     def players(self) -> pd.DataFrame:
         if self._players is None:
@@ -86,17 +96,24 @@ class Service:
         return self._players
 
     # ------------------------------------------------------------------ projections
-    def book(self) -> tuple[int | None, dict[int, pd.DataFrame]]:
-        season, weeks, version, updated = self.projection_status()
-        key = (season, tuple(weeks), version, updated)
+    def book(self, scoring: str | None = None) -> tuple[int | None, dict[int, pd.DataFrame]]:
+        """(season, {week: projections}) in a scoring format (default full PPR). A format
+        that was never projected falls back to full PPR, so the app keeps working."""
+        fmt = scoring or DEFAULT_FORMAT
+        season, weeks, version, updated = self.projection_status(fmt)
+        if season is None and fmt != DEFAULT_FORMAT:
+            log.warning("no %s projections stored; using full PPR", fmt)
+            return self.book(DEFAULT_FORMAT)
+        key = (season, tuple(weeks), version, updated, fmt)
         with self._lock:
-            if key != self._book_key:
-                self._book = load_book(self.engine, season, weeks) if season else {}
-                self._book_key = key
-        return season, self._book
+            if key != self._book_keys.get(fmt):
+                self._books[fmt] = load_book(self.engine, season, weeks, fmt) if season else {}
+                self._book_keys[fmt] = key
+            return season, self._books[fmt]
 
-    def week_or_next(self, week: int | None) -> tuple[int, int, pd.DataFrame]:
-        season, book = self.book()
+    def week_or_next(self, week: int | None, scoring: str | None = None
+                     ) -> tuple[int, int, pd.DataFrame]:
+        season, book = self.book(scoring)
         if not book:
             raise LookupError("no projections stored yet: run scripts/predict.py")
         w = week if week is not None else min(book)
@@ -113,16 +130,20 @@ class Service:
             "quantiles": {c[1:]: round(float(row[c]), 2) for c in QCOLS},
         }
 
-    def recent_games(self, player_id: str, n: int = 8) -> list[dict]:
+    def recent_games(self, player_id: str, n: int = 8,
+                     scoring: str | None = None) -> list[dict]:
+        """Last n regular-season games, points in the scoring format."""
         with self.engine.connect() as conn:
             rows = conn.execute(text(
-                "select season, week, opponent, fantasy_points_ppr from player_weeks "
+                f"select season, week, opponent, {_points_sql()} from player_weeks "
                 "where player_id = :p and season_type = 'REG' "
-                "order by season desc, week desc limit :n"), {"p": player_id, "n": n}).all()
-        return [{"season": r[0], "week": r[1], "opponent": r[2], "points": r[3]}
+                "order by season desc, week desc limit :n"),
+                {"p": player_id, "n": n, "off": _catch_off(scoring)}).all()
+        return [{"season": r[0], "week": r[1], "opponent": r[2], "points": round(r[3], 2)}
                 for r in reversed(rows)]
 
-    def search(self, q: str, limit: int = 20, week: int | None = None) -> list[dict]:
+    def search(self, q: str, limit: int = 20, week: int | None = None,
+               scoring: str | None = None) -> list[dict]:
         """Forgiving player search, best projections first.
 
         Case and punctuation are ignored, and every word typed must appear somewhere in the
@@ -131,7 +152,7 @@ class Service:
         position ("wr", "k", "def"/"dst") only filters by position. With `week`, only players with a
         projection that week are returned (e.g. no one on a bye).
         """
-        season, book = self.book()
+        season, book = self.book(scoring)
         tokens = _norm(q).split()
         if not book or not tokens:
             return []
@@ -188,16 +209,19 @@ class Service:
             self._directory = (now, d)
         return self._directory[1]
 
-    def form(self, season: int) -> pd.DataFrame:
-        """Per player and season (this one and last): games, points per game, last week."""
-        if season not in self._form:
+    def form(self, season: int, scoring: str | None = None) -> pd.DataFrame:
+        """Per player and season (this one and last): games, points per game (in the scoring
+        format), last week."""
+        key = (season, scoring or DEFAULT_FORMAT)
+        if key not in self._form:
             with self.engine.connect() as conn:
-                self._form[season] = pd.read_sql(text(
-                    "select player_id, season, count(*) as games, "
-                    "avg(fantasy_points_ppr) as ppg, max(week) as last_week "
+                self._form[key] = pd.read_sql(text(
+                    f"select player_id, season, count(*) as games, avg({_points_sql()}) as ppg, "
+                    "max(week) as last_week "
                     "from player_weeks where season_type = 'REG' and season >= :s "
-                    "group by player_id, season"), conn, params={"s": season - 1})
-        return self._form[season]
+                    "group by player_id, season"), conn,
+                    params={"s": season - 1, "off": _catch_off(scoring)})
+        return self._form[key]
 
     @staticmethod
     def default_team(league) -> str:
@@ -213,14 +237,14 @@ class Service:
 
     def advisor_context(self, team_id: str, league=None,
                         league_key: str | None = None) -> AdvisorContext:
-        season, book = self.book()
+        league = league or self.league(league_key)[0]
+        season, book = self.book(league.scoring_format)
         if not book:
             raise NoProjections("no projections stored yet: run scripts/predict.py")
-        league = league or self.league(league_key)[0]
         if team_id not in {t.team_id for t in league.teams}:
             raise UnknownTeam(f"no team {team_id!r} in the league")
         return build_context(league, team_id, book, self.players(), self.directory(),
-                             self.form(season), season=season,
+                             self.form(season, league.scoring_format), season=season,
                              n_sims=get_settings().advisor_sims, seed=0)
 
     def advice(self, team_id: str, league_key: str | None = None) -> dict:
@@ -231,12 +255,14 @@ class Service:
         next league refresh, while repeat visits are instant.
         """
         league, _ = self.league(league_key)
-        key = (self._book_key_now(), league.key, team_id, _league_fingerprint(league))
+        key = (self._book_key_now(league.scoring_format), league.key, team_id,
+               _league_fingerprint(league))
         with self._advice_lock:  # one computation at a time; the second caller hits cache
             if key not in self._advice:
                 t0 = time.time()
                 report = advise(self.advisor_context(team_id, league))
                 report["projection_version"] = key[0][2] if key[0] else None
+                report["scoring_format"] = league.scoring_format
                 report["generated_at"] = datetime.now(UTC).isoformat(timespec="seconds")
                 report["seconds"] = round(time.time() - t0, 2)
                 if len(self._advice) >= ADVICE_CACHE_SIZE:
@@ -260,9 +286,21 @@ class Service:
         tools = chat.AdvisorTools(self, team_id, league_key)
         return chat.answer(provider, tools, message, history)
 
-    def _book_key_now(self):
-        self.book()
-        return self._book_key
+    def _book_key_now(self, scoring: str | None = None):
+        """The batch key of the book a format actually uses (after any fallback)."""
+        self.book(scoring)
+        fmt = scoring if scoring in self._book_keys else DEFAULT_FORMAT
+        return self._book_keys.get(fmt)
+
+
+def _catch_off(scoring: str | None) -> float:
+    """Points per catch to take off full PPR: 0 (ppr), 0.5 (half), 1 (std)."""
+    return 1.0 - SCORING_FORMATS[scoring or DEFAULT_FORMAT]
+
+
+def _points_sql() -> str:
+    """Fantasy points in a format, from stored full-PPR points (bind :off = _catch_off)."""
+    return "fantasy_points_ppr - :off * coalesce(receptions, 0)"
 
 
 def _league_fingerprint(league) -> int:
