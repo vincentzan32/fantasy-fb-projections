@@ -30,6 +30,44 @@ def best_lineup(ctx: AdvisorContext, ev: Evaluator, team_id: str, week: int
     return sorted(filled, key=lambda sp: rank.get(sp[0], len(rank)))
 
 
+def pair_swaps(ins: list[tuple[str, str]], outs: list[tuple[str, str | None, str | None, float]],
+               flex_slots: set[str]) -> list[tuple[str, tuple]]:
+    """Pair each player coming into the lineup with the starter he replaces.
+
+    ins:  [(player_id, position)], best first
+    outs: [(slot, player_id, position, projection)]; player_id and position are None for an
+          empty slot
+
+    The new lineup itself is already decided (it's the best one); this only decides how to
+    *describe* it as "start X, bench Y". A pairing must make sense to a manager: the same
+    position, or a slot the newcomer can fill directly, or two flex-eligible players (the
+    lineup reshuffles through FLEX). Never an RB for a kicker. Among compatible starters the
+    weakest one goes first. The caller leaves out starters nobody replaces (a kicker on bye
+    with no backup): the alerts and waiver adds cover those.
+    """
+    def rank(p_in_pos, out):
+        slot, _, pos, _ = out
+        if pos == p_in_pos:
+            return 0                                   # same position
+        if p_in_pos in SLOT_ELIGIBILITY.get(slot, set()):
+            return 1                                   # fills that slot directly
+        if pos and any(p_in_pos in SLOT_ELIGIBILITY[f] and pos in SLOT_ELIGIBILITY[f]
+                       for f in flex_slots):
+            return 2                                   # via a FLEX reshuffle
+        return None
+
+    pairs, left = [], list(outs)
+    for pid, pos in ins:
+        options = [(r, o) for o in left if (r := rank(pos, o)) is not None]
+        if not options:
+            continue
+        best_rank = min(r for r, _ in options)
+        pick = min((o for r, o in options if r == best_rank), key=lambda o: o[3])
+        left.remove(pick)
+        pairs.append((pid, pick))
+    return pairs
+
+
 def start_sit(ctx: AdvisorContext, ev: Evaluator) -> dict:
     """Swaps that turn the current lineup into the best one.
 
@@ -66,18 +104,21 @@ def start_sit(ctx: AdvisorContext, ev: Evaluator) -> dict:
             elif ctx.info(p).injury_status in RISKY:
                 alerts.append(f"{ctx.info(p).name} is {ctx.info(p).injury_status}: check news "
                               "before kickoff (projections don't account for it).")
-        ins = [p for p in best_ids if p not in cur_ids]
-        outs = [(slot, p) for slot, p in zip(slots_order, current, strict=True)
+        ins = sorted((p for p in best_ids if p not in cur_ids), key=lambda p: -proj[p])
+        outs = [(slot, p, ctx.info(p).position if p else None,
+                 proj.get(p, 0.0) if p else -1.0)  # empty slots are filled first
+                for slot, p in zip(slots_order, current, strict=True)
                 if p is None or p not in best_ids]
-        for p_in in sorted(ins, key=lambda p: -proj[p]):
-            pos = lk[p_in][0]
-            fits = [o for o in outs if pos in SLOT_ELIGIBILITY.get(o[0], set())]
-            pick = min(fits or outs, key=lambda o: proj.get(o[1], 0.0) if o[1] else -1.0,
-                       default=None)
-            if pick is None:
-                continue
-            outs.remove(pick)
-            slot, p_out = pick
+        # A slot the best lineup leaves empty (a kicker on bye, no backup) has nobody to
+        # replace its starter: leave that starter out of the pairing, weakest first.
+        empty = {s: n - sum(slot == s for slot, _ in best)
+                 for s, n in ctx.league.slots.items()}
+        for o in sorted(outs, key=lambda o: o[3]):
+            if empty.get(o[0], 0) > 0:
+                empty[o[0]] -= 1
+                outs.remove(o)
+        flex = {s for s in ctx.league.slots if len(SLOT_ELIGIBILITY.get(s, ())) > 1}
+        for p_in, (slot, p_out, _, _) in pair_swaps([(p, lk[p][0]) for p in ins], outs, flex):
             lineup = [p_in if q == p_out else q for q in cur_ids] if p_out else cur_ids + [p_in]
             swaps.append({
                 "start": ctx.card(p_in, week),
