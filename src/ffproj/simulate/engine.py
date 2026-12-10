@@ -101,9 +101,15 @@ def lineup_from_lookup(player_ids: list[str], lookup: dict, slots: dict) -> list
 def _fill_slots(cands: list[tuple[float, str, str]], slots: dict) -> list[str]:
     """Greedy slot filling. cands: (mean, position, player_id) in roster order; ties on
     mean go to roster order. Plain Python: pandas filtering cost ~20 ms a call."""
+    return [pid for _, pid in assign_slots(cands, slots)]
+
+
+def assign_slots(cands: list[tuple[float, str, str]], slots: dict) -> list[tuple[str, str]]:
+    """_fill_slots, keeping which slot each starter fills: [(slot, player_id)], fixed slots
+    first (most restrictive first), then flex slots."""
     avail = sorted(((-m, k, pid, pos) for k, (m, pos, pid) in enumerate(cands)
                     if not np.isnan(m)))
-    starters: list[str] = []
+    starters: list[tuple[str, str]] = []
     taken: set[str] = set()
     order = sorted((s for s in slots if s in SLOT_ELIGIBILITY),
                    key=lambda s: len(SLOT_ELIGIBILITY[s]))  # most restrictive first
@@ -112,7 +118,7 @@ def _fill_slots(cands: list[tuple[float, str, str]], slots: dict) -> list[str]:
         for _ in range(slots[slot]):
             for _, _, pid, p in avail:
                 if p in elig and pid not in taken:
-                    starters.append(pid)
+                    starters.append((slot, pid))
                     taken.add(pid)
                     break
     return starters
@@ -200,7 +206,8 @@ def season_odds(league: League, scores: dict[str, np.ndarray]) -> pd.DataFrame:
                     po[ix[t], r] = league.actual_scores[(t, w)]
                 elif w in sim_weeks:
                     po[ix[t], r] = scores[t][sim_weeks.index(w)]
-        champ, finals = _simulate_bracket(seeds, po, k)
+        rounds: list[np.ndarray] = []
+        champ, finals = _simulate_bracket(seeds, po, k, rounds)
 
     rows = []
     for t in team_ids:
@@ -217,6 +224,9 @@ def season_odds(league: League, scores: dict[str, np.ndarray]) -> pd.DataFrame:
             "seed_dist": [float(np.mean(seeds[i] == s)) for s in range(1, n_t + 1)],
             "finals_prob": None if finals is None else float(np.mean((finals == i).any(axis=0))),
             "champion_prob": None if champ is None else float(np.mean(champ == i)),
+            # P(the team plays a game in each playoff round), e.g. 0 in round 1 for a bye.
+            "round_play_prob": (None if champ is None else
+                                [float(np.mean((r == i).any(axis=0))) for r in rounds]),
         }
         rows.append(row)
     df = pd.DataFrame(rows)
@@ -234,12 +244,14 @@ BRACKETS = {
 }
 
 
-def _simulate_bracket(seeds: np.ndarray, po: np.ndarray, k: int):
+def _simulate_bracket(seeds: np.ndarray, po: np.ndarray, k: int,
+                      rounds: list | None = None):
     """Play the bracket in every simulation at once.
 
     seeds: (n_teams, n_sims) final seed of each team. po: (n_teams, n_rounds, n_sims) scores.
     Returns (champion team index per sim, finalists array (2, n_sims)). Ties go to the
-    higher seed.
+    higher seed. If `rounds` is a list, each round's participants (array (2 * games,
+    n_sims) of team indices) are appended to it.
     """
     n_sims = seeds.shape[1]
     sims = np.arange(n_sims)
@@ -248,6 +260,7 @@ def _simulate_bracket(seeds: np.ndarray, po: np.ndarray, k: int):
     finalists = None
     for r, games in enumerate(BRACKETS[k]):
         winners = []
+        playing = []
         for a, b in games:
             ta = prev[int(a[1:])] if isinstance(a, str) else team_at_seed[a - 1]
             tb = prev[int(b[1:])] if isinstance(b, str) else team_at_seed[b - 1]
@@ -256,6 +269,9 @@ def _simulate_bracket(seeds: np.ndarray, po: np.ndarray, k: int):
             a_wins = (sa > sb) | ((sa == sb) & a_better_seed)
             winners.append(np.where(a_wins, ta, tb))
             finalists = np.vstack([ta, tb])
+            playing += [ta, tb]
+        if rounds is not None:
+            rounds.append(np.vstack(playing))
         prev = winners
     return prev[0], finalists
 
