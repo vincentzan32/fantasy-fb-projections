@@ -12,7 +12,7 @@ import Trade from './pages/Trade'
 const NAV = [
   ['/', 'Projections'],
   ['/player', 'Players'],
-  ['/start-sit', 'Start / sit'],
+  ['/start-sit', 'Start / Sit'],
   ['/trade', 'Trade'],
   ['/playoffs', 'Playoffs'],
 ] as const

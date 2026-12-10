@@ -38,7 +38,7 @@ export default function StartSit() {
 
   return (
     <div>
-      <PageTitle eyebrow={meta.data ? `Week ${meta.data.next_week}` : undefined} title="Start / sit"
+      <PageTitle eyebrow={meta.data ? `Week ${meta.data.next_week}` : undefined} title="Start / Sit"
         sub="Who scores more this week? Each player's projected outcome range is simulated 10,000 times, head to head." />
       <div className="card mb-6 grid items-end gap-4 p-5 sm:grid-cols-[1fr_auto_1fr]">
         <Slot color="var(--series-1)" label="Player A">
