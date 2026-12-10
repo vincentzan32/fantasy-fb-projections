@@ -1,18 +1,19 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from '@playwright/test'
+import { defineConfig, devices } from '@playwright/test'
 
 /**
  * End-to-end tests: a real browser driving the real app (Vite frontend + FastAPI + Postgres
  * with projections loaded). Uses the installed Microsoft Edge, so no browser download is
  * needed; set E2E_CHANNEL=chrome (or empty for bundled Chromium) elsewhere.
  *
- * Two projects:
+ * Three projects:
  * - `app` runs against the dev servers you already have up (:5173 -> API on :8000).
  * - `advisor` gets its own pair, started here: an API on :8001 with LLM_PROVIDER=fake, so
  *   the chat test never calls a real LLM or uses quota, and a production build served by
  *   `vite preview` on :5174 that proxies /api to it. (Vite allows one dev server per
  *   project, and this way the built bundle is covered too.) Both are reused if running.
+ * - `mobile` runs mobile.spec.ts against that same pair as a phone (Pixel 7: small touch screen).
  */
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const python = process.env.E2E_PYTHON
@@ -35,7 +36,7 @@ export default defineConfig({
   projects: [
     {
       name: 'app',
-      testIgnore: /advisor\.spec\.ts/,
+      testIgnore: /(advisor|mobile)\.spec\.ts/,
       use: { baseURL: process.env.E2E_BASE_URL ?? 'http://localhost:5173' },
     },
     {
@@ -43,14 +44,24 @@ export default defineConfig({
       testMatch: /advisor\.spec\.ts/,
       use: { baseURL: `http://localhost:${ADVISOR_WEB}` },
     },
+    {
+      name: 'mobile',
+      testMatch: /mobile\.spec\.ts/,
+      use: {
+        ...devices['Pixel 7'],
+        channel: process.env.E2E_CHANNEL ?? 'msedge',
+        baseURL: `http://localhost:${ADVISOR_WEB}`,
+      },
+    },
   ],
   webServer: [
     {
       command: `"${python}" -m uvicorn ffproj.api.main:app --port ${ADVISOR_API}`,
       cwd: root,
       // Fewer sims than the real page (20,000): this checks the UI; the numbers are covered
-      // by tests/integration/test_live_advisor.py.
-      env: { LLM_PROVIDER: 'fake', ADVISOR_SIMS: '5000' },
+      // by tests/integration/test_live_advisor.py. Rate limits off: a full run makes more
+      // requests than one visitor would (they're tested in tests/test_ratelimit.py).
+      env: { LLM_PROVIDER: 'fake', ADVISOR_SIMS: '5000', RATE_LIMITS: 'false' },
       url: `http://localhost:${ADVISOR_API}/health`,
       reuseExistingServer: true,
       timeout: 60_000,

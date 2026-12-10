@@ -19,10 +19,11 @@ from ffproj.ingest.league import (
     default_league_key,
     demo_league,
     fetch_league,
+    is_cached,
     parse_league_key,
 )
 from ffproj.ingest.sleeper_players import load_directory
-from ffproj.models.predict import load_book
+from ffproj.models.book import load_book
 from ffproj.simulate.engine import QCOLS
 
 log = logging.getLogger(__name__)
@@ -201,6 +202,15 @@ class Service:
             return self._demo[1], []
         return fetch_league(self.players(), season=season, key=key)
 
+    def league_cached(self, key: str | None) -> bool:
+        """Whether league(key) can answer without calling Sleeper or ESPN: the demo, the
+        site's own league (refetched at most every 10 minutes, whoever asks), or a league
+        fetched in the last 10 minutes."""
+        if not key or key.strip().lower() in ("demo", default_league_key()):
+            return True
+        season, _ = self.book()
+        return is_cached(key, season)
+
     # ------------------------------------------------------------------ advisor
     def directory(self) -> pd.DataFrame | None:
         """Sleeper's player directory (injuries), or None if it can't be loaded."""
@@ -252,18 +262,23 @@ class Service:
                              self.form(season, league.scoring_format), season=season,
                              n_sims=get_settings().advisor_sims, seed=0)
 
-    def advice(self, team_id: str, league_key: str | None = None) -> dict:
+    def advice(self, team_id: str, league_key: str | None = None,
+               before_compute=None) -> dict:
         """advise() for a team, cached until projections or the league's rosters change.
 
         The key combines the projection batch with a fingerprint of rosters, lineups,
         records and the current week, so a waiver pickup on the platform shows up on the
-        next league refresh, while repeat visits are instant.
+        next league refresh, while repeat visits are instant. `before_compute` is called
+        just before a report is computed (never for a cached one): the API charges the
+        caller's simulation budget there, and an exception it raises stops the work.
         """
         league, _ = self.league(league_key)
         key = (self._book_key_now(league.scoring_format), league.key, team_id,
                _league_fingerprint(league))
         with self._advice_lock:  # one computation at a time; the second caller hits cache
             if key not in self._advice:
+                if before_compute is not None:
+                    before_compute()
                 t0 = time.time()
                 report = advise(self.advisor_context(team_id, league))
                 report["projection_version"] = key[0][2] if key[0] else None

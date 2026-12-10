@@ -4,7 +4,7 @@ import { api } from '../api'
 import { RangeAxis, RangeBar, RangeKey } from '../components/charts'
 import { OwnerFilterSelect, OwnerTag } from '../components/owners'
 import { ErrorBox, Loading, PageTitle, PositionBadge, Segmented } from '../components/ui'
-import { pts, useAsync } from '../hooks'
+import { pts, useAsync, useCanHover, useMediaQuery, usePhone } from '../hooks'
 import { SCORING_ADJ, useLeague } from '../league'
 import { matchesOwner, useOwners, type OwnerFilter } from '../owners'
 
@@ -33,13 +33,18 @@ export default function Rankings() {
     Math.max(10, ...rows.map((r) => r.quantiles['0.90'])),
   ]
   const shownWeek = rows[0]?.week ?? meta.data?.next_week
+  // Phones get three columns (#, player, points): team, opponent and manager move under
+  // the name, and the 80% range under the points. Range bars show from 1024px up.
+  const phone = usePhone()
+  const bars = useMediaQuery('(min-width: 1024px)')
+  const canHover = useCanHover()
 
   return (
     <div>
       <PageTitle
         eyebrow={meta.data ? `${meta.data.season} season` : undefined}
         title={shownWeek ? `Week ${shownWeek} projections` : 'Weekly projections'}
-        sub={`Projected ${SCORING_ADJ[scoring]} points with the range of likely outcomes. Hover a bar for details.`}
+        sub={`Projected ${SCORING_ADJ[scoring]} points with the range of likely outcomes.${bars ? ` ${canHover ? 'Hover' : 'Tap'} a bar for details.` : ''}`}
         actions={
           <>
             <Segmented label="Position" options={POSITIONS} value={pos} onChange={setPos} />
@@ -56,19 +61,19 @@ export default function Rankings() {
         <div className="card overflow-hidden transition-opacity" style={{ opacity: proj.loading ? 0.55 : 1 }}>
           <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3" style={{ borderColor: 'var(--border)' }}>
             <span className="muted text-sm"><strong className="text-[var(--text-primary)]">{rows.length}</strong> players</span>
-            <RangeKey />
+            {bars && <RangeKey />}
           </div>
-          <div className="max-h-[70vh] overflow-auto">
+          <div className="overflow-x-auto sm:max-h-[70vh] sm:overflow-auto">
             <table className="data-table">
               <thead>
                 <tr>
                   <th className="w-12 py-2.5 pr-2 pl-5">#</th>
                   <th className="px-2 py-2.5">Player</th>
-                  {owners && <th className="px-2 py-2.5">Manager</th>}
-                  <th className="px-2 py-2.5">Opp</th>
-                  <th className="px-2 py-2.5 text-right">Proj</th>
+                  {owners && !phone && <th className="px-2 py-2.5">Manager</th>}
+                  {!phone && <th className="px-2 py-2.5">Opp</th>}
+                  <th className="py-2.5 pr-4 pl-2 text-right sm:pr-2">Proj</th>
                   <th className="hidden px-2 py-2.5 text-right sm:table-cell">Floor–ceiling</th>
-                  <th className="hidden px-5 py-1 md:table-cell"><RangeAxis domain={domain} width={BAR_W} /></th>
+                  <th className="hidden px-5 py-1 lg:table-cell"><RangeAxis domain={domain} width={BAR_W} /></th>
                 </tr>
               </thead>
               <tbody>
@@ -78,17 +83,36 @@ export default function Rankings() {
                     <td className="px-2 py-2">
                       <span className="flex items-center gap-2.5">
                         <PositionBadge pos={r.position} />
-                        <Link to={`/player/${r.player_id}`} className="font-semibold hover:text-[var(--accent)]">{r.name}</Link>
-                        <span className="faint text-xs font-medium">{r.team}</span>
+                        {phone ? (
+                          <span className="min-w-0">
+                            <Link to={`/player/${r.player_id}`} className="font-semibold hover:text-[var(--accent)]">{r.name}</Link>
+                            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="faint text-xs font-medium">{r.team}{r.opponent ? ` vs ${r.opponent}` : ''}</span>
+                              {owners && <OwnerTag owners={owners} playerId={r.player_id} />}
+                            </span>
+                          </span>
+                        ) : (
+                          <>
+                            <Link to={`/player/${r.player_id}`} className="font-semibold hover:text-[var(--accent)]">{r.name}</Link>
+                            <span className="faint text-xs font-medium">{r.team}</span>
+                          </>
+                        )}
                       </span>
                     </td>
-                    {owners && <td className="px-2 py-2"><OwnerTag owners={owners} playerId={r.player_id} /></td>}
-                    <td className="muted px-2 py-2 text-xs font-medium">{r.opponent ? `vs ${r.opponent}` : '–'}</td>
-                    <td className="tabular px-2 py-2 text-right text-[15px] font-bold">{pts(r.mean)}</td>
-                    <td className="muted tabular hidden px-2 py-2 text-right text-xs sm:table-cell">
+                    {owners && !phone && <td className="px-2 py-2"><OwnerTag owners={owners} playerId={r.player_id} /></td>}
+                    {!phone && <td className="muted px-2 py-2 text-xs font-medium whitespace-nowrap">{r.opponent ? `vs ${r.opponent}` : '–'}</td>}
+                    <td className="tabular py-2 pr-4 pl-2 text-right text-[15px] font-bold sm:pr-2">
+                      {pts(r.mean)}
+                      {phone && (
+                        <span className="muted block text-[11px] font-medium whitespace-nowrap" title="80% of outcomes">
+                          {pts(r.quantiles['0.10'])}–{pts(r.quantiles['0.90'])}
+                        </span>
+                      )}
+                    </td>
+                    <td className="muted tabular hidden px-2 py-2 text-right text-xs whitespace-nowrap sm:table-cell">
                       {pts(r.quantiles['0.10'])}–{pts(r.quantiles['0.90'])}
                     </td>
-                    <td className="hidden px-5 py-1 md:table-cell">
+                    <td className="hidden px-5 py-1 lg:table-cell">
                       <RangeBar q={r.quantiles} mean={r.mean} domain={domain} width={BAR_W} label={r.name ?? undefined} />
                     </td>
                   </tr>

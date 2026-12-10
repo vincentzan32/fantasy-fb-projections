@@ -40,15 +40,17 @@ function InjuryTag({ status }: { status: string | null }) {
 
 function PlayerLine({ p, proj = true }: { p: AdvisorPlayer; proj?: boolean }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-2">
-      <PositionBadge pos={p.position} />
-      <span className="truncate font-semibold">{p.name}</span>
-      <span className="faint shrink-0 text-xs font-medium">
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+      <span className="inline-flex min-w-0 items-center gap-2">
+        <PositionBadge pos={p.position} />
+        <span className="font-semibold">{p.name}</span>
+      </span>
+      <span className="faint text-xs font-medium">
         {p.team}{p.opponent ? ` vs ${p.opponent}` : ''}
       </span>
       <InjuryTag status={p.injury_status} />
-      {proj && p.proj != null && <span className="tabular muted shrink-0 text-xs">{pts(p.proj)} proj</span>}
-      {proj && p.proj == null && p.note && <span className="shrink-0 text-xs" style={{ color: 'var(--critical)' }}>{p.note}</span>}
+      {proj && p.proj != null && <span className="tabular muted text-xs">{pts(p.proj)} proj</span>}
+      {proj && p.proj == null && p.note && <span className="text-xs" style={{ color: 'var(--critical)' }}>{p.note}</span>}
     </span>
   )
 }
@@ -180,7 +182,7 @@ function WaiverCard({ w, weeks }: { w: WaiverAdvice; weeks: number[] }) {
         </div>
       </div>
       <div className="faint mt-2 flex flex-wrap gap-x-4 text-xs">
-        <span><Delta d={w.points_gain} unit="pts" /> over weeks {weeks[0]}–{weeks[weeks.length - 1]}</span>
+        <span><Delta d={w.points_gain} unit="pts" /> over {weeks.length > 1 ? `weeks ${weeks[0]}–${weeks[weeks.length - 1]}` : `week ${weeks[0]}`}</span>
         {w.playoff_prob_delta != null && Math.abs(w.playoff_prob_delta) >= 0.001 && <span>Playoffs <Delta d={w.playoff_prob_delta} /></span>}
         <span className="tabular">By week: {w.weekly.map((x) => `${x.week}: ${x.add == null ? 'bye/out' : pts(x.add)}`).join(' · ')}</span>
       </div>
@@ -259,10 +261,10 @@ function ThreeWayCard({ t }: { t: ThreeWayTrade }) {
       </div>
       <ol className="space-y-1.5 text-sm">
         {t.moves.map((m) => (
-          <li key={m.player.player_id} className="flex flex-wrap items-center gap-2">
-            <span className="muted w-28 truncate text-xs font-medium">{m.from.name} →</span>
+          <li key={m.player.player_id} className="flex flex-col gap-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+            <span className="muted text-xs font-medium sm:w-28 sm:truncate">{m.from.name} →<span className="sm:hidden"> {m.to.name}</span></span>
             <PlayerLine p={m.player} proj={false} />
-            <span className="muted text-xs">→ {m.to.name}</span>
+            <span className="muted hidden text-xs sm:inline">→ {m.to.name}</span>
           </li>
         ))}
       </ol>
@@ -307,7 +309,7 @@ function ChatPanel({ teamId }: { teamId: string }) {
   }
 
   return (
-    <aside className="card flex flex-col lg:sticky lg:top-20" style={{ maxHeight: 'calc(100vh - 7rem)' }} aria-label="Ask the Advisor">
+    <aside id="advisor-chat" className="card flex scroll-mt-20 flex-col lg:sticky lg:top-20" style={{ maxHeight: 'calc(100vh - 7rem)' }} aria-label="Ask the Advisor">
       <div className="border-b px-4 py-3" style={{ borderColor: 'var(--border)' }}>
         <h2 className="font-bold tracking-tight">Ask the Advisor</h2>
         <p className="faint text-xs">An AI explains the numbers on this page. It can't change your team or send anything.</p>
@@ -370,7 +372,14 @@ export default function Advisor() {
       ))}
     </select>
   )
-  const title = <PageTitle eyebrow="Advisor" title="What should I do this week?" actions={picker}
+  const toChat = (
+    <button type="button" className="rounded-lg border px-3 py-2 text-sm font-medium transition-colors hover:bg-[var(--hover)] lg:hidden"
+      style={{ borderColor: 'var(--border-strong)' }}
+      onClick={() => document.getElementById('advisor-chat')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+      Ask the Advisor ↓
+    </button>
+  )
+  const title = <PageTitle eyebrow="Advisor" title="What should I do this week?" actions={<>{picker}{teamId && toChat}</>}
     sub={<>Every number comes from our {SCORING_LABEL[lg.scoring].toLowerCase()} projections and simulating the rest of the
       season. Nothing is changed or sent{where && where !== 'Demo' ? ` on ${where}` : ''}.</>} />
 
@@ -452,7 +461,7 @@ function ReportView({ r }: { r: AdvisorReport }) {
       </Section>
 
       <p className="faint text-xs">
-        {r.n_sims.toLocaleString()} simulations of weeks {r.weeks.join(', ')}, seed {r.seed}
+        {r.n_sims.toLocaleString()} simulations of week{r.weeks.length === 1 ? '' : 's'} {r.weeks.join(', ')}, seed {r.seed}
         {r.generated_at && <> · computed {new Date(r.generated_at).toLocaleString()}</>}
         {r.projection_version && <> · model {r.projection_version}</>}.
       </p>

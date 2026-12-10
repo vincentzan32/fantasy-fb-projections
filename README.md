@@ -4,7 +4,7 @@ ML-powered fantasy football projections with Monte Carlo start/sit, trade, and p
 simulation. Built for an 8-team full-PPR Sleeper league, and anyone can connect their own
 Sleeper or public ESPN league from the browser, in full-PPR, half-PPR or standard scoring.
 
-**Live app:** _not deployed yet (see [Deploy](#deploy))_
+**Live app:** https://fantasy-fb-projections.vercel.app
 
 ![Weekly projections](docs/screenshots/rankings.png)
 
@@ -29,6 +29,8 @@ Sleeper or public ESPN league from the browser, in full-PPR, half-PPR or standar
   format (full PPR, half PPR or standard), and anything else that differs, like 6-point
   passing TDs, is listed as a note. No accounts: the browser remembers your league and
   team. Design notes: [docs/multi-league.md](docs/multi-league.md).
+- **Works on phones:** every page fits a phone screen, with a menu button for the pages
+  and tables that keep the key numbers in view (see [Screenshots](#screenshots)).
 
 ## Results (held-out 2025 season)
 
@@ -87,7 +89,7 @@ flowchart LR
     API --> SIM[Monte Carlo engine]
     SIM --> API
     API --> FE[React frontend]
-    CRON[Weekly cron<br/>scripts/refresh.py] -.-> NFL
+    CRON[Weekly GitHub Actions job<br/>scripts/refresh.py] -.-> NFL
 ```
 
 ```
@@ -196,6 +198,57 @@ drift between training and serving, and a test checks this too. Features include
   login cookies, and a public site shouldn't collect those. The site's own private league
   can still use cookies from `.env`.
 
+### Rate limits
+Anyone can open the site, and three things cost real resources: Monte Carlo runs (our CPU),
+loading a league we haven't cached (calls to Sleeper or ESPN on a visitor's behalf) and chat
+(the Gemini quota). Each has a **token bucket** per client IP, and the costly ones also have
+an overall bucket shared by everyone ([ratelimit.py](src/ffproj/api/ratelimit.py)):
+
+| Budget | Per client | Whole site | What counts |
+|---|---|---|---|
+| Any request | 1,200 per 5 min | none | everything except `/health` |
+| Simulations | 100 per 10 min | 600 per 10 min (live site: 600 per day) | playoff odds and trades: 1 per 10,000 sims; a new Advisor report: 5 |
+| New leagues | 20 per 10 min | 200 per 10 min | loading a league that isn't cached, or looking up a Sleeper username |
+| Chat | 20 per hour | 300 per day | each question |
+
+- **Why token buckets:** they allow bursts (people click around), then hold a script to the
+  refill rate. A refused request spends nothing and gets `429` with a `Retry-After` header,
+  and the page says how long to wait. A simulation unit (10,000 simulated seasons) is about
+  half a second of CPU; start/sit isn't counted because comparing two players takes
+  milliseconds.
+- **Why two buckets:** the client's own stops one person from crowding out everyone else;
+  the overall one caps the total even when requests come from many addresses, which per-IP
+  limits alone can't stop. Sleeper asks for under 1,000 calls a minute per IP, and the
+  overall league cap keeps the whole site near 100.
+- **Only new work counts:** a cached league or Advisor report, the demo league and the
+  site's own league (refetched at most every 10 minutes, whoever asks) are free.
+- **Serverless:** on Vercel the API runs as many short-lived instances, each with its own
+  memory, so in-memory buckets alone don't hold. With `SHARED_RATE_LIMITS=true` the two
+  budgets that cost money or quota, simulations and chat, are also counted in Postgres
+  (fixed windows in a `rate_counts` table, one transaction per check, so a refused request
+  costs nothing). The live site's overall simulation cap is per day: Vercel's free plan
+  pauses the whole site if it uses up the month's CPU allowance, and 600 units a day is
+  about 5 minutes of CPU.
+- **Limits of the design:** Everyone behind one address (a
+  household, an office) shares a bucket. Behind a proxy every request arrives from the
+  proxy, so `CLIENT_IP_HEADER` names the header the proxy writes the caller's IP into
+  (`x-real-ip` on Vercel, which overwrites any value a caller sends). It's off by default because a caller could forge that header
+  when no proxy overwrites it.
+
+### Phones
+- **The same pages, laid out for a small screen**, rather than a separate mobile site.
+  Tailwind breakpoints do most of it: below 1024px the row of page links becomes a menu
+  button, and grids collapse to one column.
+- **Tables keep the numbers that matter in view.** On a phone the projections table shows
+  rank, player and points, with team, opponent, manager and the 80% range tucked under
+  them. The playoff table keeps team names pinned while the other columns scroll sideways.
+- **Charts are drawn at the width they're given.** The SVG charts were fixed-width, which
+  pushed pages wider than the screen; a `ResizeObserver` hook now measures the space, and
+  the seed heatmap shrinks its cells to fit.
+- **Touch details:** tooltips open on tap and stay on screen, help text says "tap" where
+  there's no hover, and form fields use 16px text because iOS Safari zooms into smaller ones.
+- `e2e/mobile.spec.ts` runs on an emulated Pixel 7 and fails if any page scrolls sideways.
+
 ### Known limitations
 - The model predicts points *given the player plays*. Injuries are handled only through
   roster status: OUT/IR players are skipped for the current week, and players on reserve
@@ -273,20 +326,28 @@ login credentials, so keep them out of git.
 
 ## Deploy
 
-**API, database and weekly job on Railway:**
-1. Create a project with a PostgreSQL database.
-2. Add a service from this repo. It builds from the `Dockerfile` and runs migrations on start.
-3. Set `DATABASE_URL` (reference the Postgres service) and
-   `FRONTEND_ORIGINS=https://<your-frontend-domain>`. Optionally set the default league:
-   `LEAGUE_PLATFORM`, `LEAGUE_ID` (plus `ESPN_S2`/`ESPN_SWID` for a private ESPN league).
-4. Load the data once. One way is to point your local `.env`'s `DATABASE_URL` at Railway's
-   public database URL, then run `alembic upgrade head`, `python scripts/ingest.py` and
-   `python scripts/predict.py`. Switch `.env` back afterwards.
-5. Add a second service from the same repo with start command `python scripts/refresh.py`
-   and cron schedule `0 12 * * 2` (Tuesdays, after Monday Night Football).
+The live site runs on free tiers only: **Vercel** (the React site plus the API as a Python
+serverless function), **Neon** Postgres, and **GitHub Actions** for the weekly refresh.
 
-**Frontend on Vercel:** import the repo, set the root directory to `frontend` and
-`VITE_API_URL=https://<your-api>.up.railway.app`. `vercel.json` handles client-side routes.
+- **Site and API (Vercel):** [vercel.json](vercel.json) builds `frontend/` into static files
+  and sends `/api/*` to [api/index.py](api/index.py), which mounts the FastAPI app at `/api`
+  on the same domain (no CORS). The API's own dependencies are kept small to fit Vercel's
+  500 MB function limit: it reads stored projections and never imports LightGBM,
+  scikit-learn or scipy, which live in the `[train]` extra. `.vercelignore` keeps `.env`
+  and local data out of uploads.
+- **Database (Neon):** load it once from a local database with
+  `pg_dump --no-owner --no-acl ffproj | psql "<neon direct url>"`, then `alembic upgrade head`.
+- **Weekly refresh:** [.github/workflows/refresh.yml](.github/workflows/refresh.yml) runs
+  `scripts/refresh.py` on Tuesdays at 12:00 UTC (after Monday Night Football) against the
+  `PROD_DATABASE_URL` repository secret; it can also be run by hand from the Actions tab.
+- **Vercel environment variables:** `DATABASE_URL` (Neon's pooled URL), `LEAGUE_PLATFORM`,
+  `LEAGUE_ID`, `MY_TEAM`, `GEMINI_API_KEY`, `SHARED_RATE_LIMITS=true`,
+  `CLIENT_IP_HEADER=x-real-ip`, and `FFPROJ_DATA_DIR=/tmp/ffproj` (only `/tmp` is writable).
+
+Tradeoffs of serverless: the first request after a quiet spell waits a few seconds while an
+instance starts, and caches (projections, leagues, Advisor reports) are per instance. The
+[Dockerfile](Dockerfile) still builds a single long-running API server for hosts that run
+containers.
 
 ## Screenshots
 
@@ -305,6 +366,10 @@ team, each judged by re-simulating the season, with a chat panel that explains t
 by Sleeper username, league ID or link, or a public ESPN league ID.
 
 <img src="docs/screenshots/connect.png" alt="League dialog" width="512">
+
+**On a phone:**
+
+<img src="docs/screenshots/phone-rankings.png" alt="Projections on a phone" width="300"> <img src="docs/screenshots/phone-playoffs.png" alt="Playoff odds on a phone" width="300">
 
 _Screenshots use demo mode: a fake 8-team league drafted from real players and projections.
 Regenerate them with `cd frontend && npm run screenshots`._

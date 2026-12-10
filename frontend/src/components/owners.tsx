@@ -30,7 +30,7 @@ export function OwnerFilterSelect({ owners, value, onChange }: {
 }) {
   if (!owners) return null
   return (
-    <select className="input text-sm font-medium" value={value} aria-label="Show players"
+    <select className="input max-w-48 text-sm font-medium sm:max-w-none" value={value} aria-label="Show players"
       onChange={(e) => onChange(e.target.value as OwnerFilter)}>
       <option value="all">All players</option>
       <option value="available">Free agents</option>

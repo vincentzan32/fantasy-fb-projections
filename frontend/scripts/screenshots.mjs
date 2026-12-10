@@ -53,7 +53,7 @@ async function main() {
   execSync(`npx vite build --outDir ${dist} --emptyOutDir`,
     { cwd: frontend, stdio: 'inherit', env: { ...process.env, VITE_API_URL: '' } })
   start(python, ['-m', 'uvicorn', 'ffproj.api.main:app', '--port', String(API)],
-    { cwd: root, env: { ...process.env, LEAGUE_PLATFORM: 'demo', LLM_PROVIDER: 'fake' } })
+    { cwd: root, env: { ...process.env, LEAGUE_PLATFORM: 'demo', LLM_PROVIDER: 'fake', RATE_LIMITS: 'false' } })
   start('npx', ['vite', 'preview', '--outDir', dist, '--port', String(WEB), '--strictPort'],
     { cwd: frontend, shell: true, env: { ...process.env, API_PROXY_TARGET: `http://localhost:${API}` } })
   await waitFor(`http://localhost:${API}/health`)
@@ -86,11 +86,17 @@ async function main() {
     // The league dialog from the header button, cropped to the dialog.
     { file: 'connect.png', url: '/', h: 900, wait: '[data-testid=owner-tag]',
       act: (page) => page.getByTestId('league-switcher').click(), clip: '[role=dialog]' },
+    // On a phone (390 x 844, touch).
+    { file: 'phone-rankings.png', url: '/', phone: true, wait: '[data-testid=owner-tag]' },
+    { file: 'phone-playoffs.png', url: '/playoffs', phone: true, wait: 'table tbody tr',
+      act: (page) => page.locator('table').first().scrollIntoViewIfNeeded() },
   ]
   const browser = await chromium.launch({ channel: process.env.E2E_CHANNEL ?? 'msedge' })
   try {
     for (const s of shots) {
-      const page = await browser.newPage({ viewport: { width: 1280, height: s.h }, colorScheme: 'light' })
+      const page = await browser.newPage(s.phone
+        ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'light' }
+        : { viewport: { width: 1280, height: s.h }, colorScheme: 'light' })
       await page.goto(`http://localhost:${WEB}${s.url}`)
       await page.locator(s.wait).first().waitFor({ timeout: 120_000 })
       if (s.act) await s.act(page)
