@@ -36,7 +36,7 @@ class FakeService(Service):
     def recent_games(self, player_id, n=8):
         return [{"season": 2026, "week": 12, "opponent": "CCC", "points": 14.2}]
 
-    def league(self):
+    def league(self, key=None):
         return self.league_obj, []
 
     def directory(self):
@@ -161,7 +161,7 @@ class AdvisorFakeService(Service):
     def players(self):
         return ta.players_table()
 
-    def league(self):
+    def league(self, key=None):
         return self.lg, []
 
     def directory(self):
@@ -239,3 +239,136 @@ def test_advisor_cache_reuses_reports():
         assert svc.advice("T0") is not first
     finally:
         get_settings().advisor_sims = old
+
+
+# ----------------------------------------------------------------- any league
+class MultiLeagueService(AdvisorFakeService):
+    """Serves the fake league under any valid key and fails the way real platforms do."""
+
+    def __init__(self):
+        super().__init__()
+        self.keys: list = []
+
+    def league(self, key=None):
+        from ffproj.ingest.league import LeagueNotFound, LeaguePrivate, parse_league_key
+        self.keys.append(key)
+        if key is None:
+            return self.lg, []
+        platform, league_id = parse_league_key(key)  # BadLeagueKey -> 400
+        if league_id == "403":
+            raise LeaguePrivate("ESPN league 403 is private.")
+        if league_id == "404":
+            raise LeagueNotFound("No Sleeper league with ID 404.")
+        import copy
+        lg = copy.deepcopy(self.lg)
+        lg.key, lg.scoring_format = f"{platform}:{league_id}", "half"
+        return lg, []
+
+
+@pytest.fixture
+def multi(monkeypatch):
+    monkeypatch.setattr(get_settings(), "advisor_sims", 1000)
+    monkeypatch.setattr(get_settings(), "my_team", "OWNER2")
+    svc = MultiLeagueService()
+    app.dependency_overrides[get_service] = lambda: svc
+    yield TestClient(app), svc
+    app.dependency_overrides.clear()
+
+
+def test_league_param_reaches_every_league_endpoint(multi):
+    client, svc = multi
+    q = {"league": "sleeper:42"}
+    info = client.get("/league", params=q).json()
+    assert info["key"] == "sleeper:42" and info["platform"] == "sleeper"
+    assert (info["scoring_format"], info["scoring_label"]) == ("half", "half PPR")
+    assert {t["owner"] for t in info["teams"]} >= {"owner2"}
+    own = client.get("/league/owners", params=q).json()
+    assert own["key"] == "sleeper:42"
+    # MY_TEAM only applies to the site's own league; elsewhere the UI remembers your team.
+    assert own["my_team_id"] == "T0"
+    assert client.get("/advisor/teams", params=q).json()["default_team_id"] == "T0"
+    assert client.get("/advisor/teams").json()["default_team_id"] == "T2"
+    assert client.get("/league/playoff-odds", params={**q, "n_sims": 500}).status_code == 200
+    trade = client.post("/trade/evaluate", json={
+        "league": "sleeper:42", "team_a": "T0", "team_b": "T1", "a_gives": ["a_wr1"],
+        "b_gives": ["b_wr1"], "n_sims": 500})
+    assert trade.status_code == 200
+    assert client.get("/advisor/T0", params=q).status_code == 200
+    assert svc.keys.count("sleeper:42") >= 7
+
+
+@pytest.mark.parametrize("key,status", [("yahoo:1", 400), ("sleeper:abc", 400),
+                                        ("espn:403", 403), ("sleeper:404", 404)])
+def test_league_errors_map_to_statuses(multi, key, status):
+    client, _ = multi
+    for r in (client.get("/league", params={"league": key}),
+              client.get("/advisor/T0", params={"league": key}),
+              client.post("/advisor/chat", json={"league": key, "team_id": "T0",
+                                                 "message": "hi"})):
+        assert r.status_code == status, r.text
+        assert r.json()["detail"]
+
+
+def test_league_key_length_is_capped(multi):
+    client, _ = multi
+    assert client.get("/league", params={"league": "sleeper:" + "1" * 40}).status_code == 422
+
+
+def test_advice_is_cached_per_league():
+    svc = MultiLeagueService()
+    get_settings().advisor_sims, old = 1000, get_settings().advisor_sims
+    try:
+        mine = svc.advice("T0")
+        other = svc.advice("T0", "espn:7")
+        assert other is not mine and svc.advice("T0", "espn:7") is other
+    finally:
+        get_settings().advisor_sims = old
+
+
+def test_service_demo_league_by_key(monkeypatch):
+    from tests.test_simulate import _proj
+    rows = [_proj(20 - i * 0.1, pos=pos).rename(f"{pos}{i}")
+            for pos in ("QB", "RB", "WR", "TE", "K", "DEF") for i in range(40)]
+    book = {w: pd.DataFrame(rows) for w in (14, 15)}
+
+    class Demo(Service):
+        def book(self):
+            return 2026, book
+
+    lg, unmatched = Demo(None).league("demo")
+    assert lg.key == "demo" and len(lg.teams) == 8 and unmatched == []
+    monkeypatch.setattr(get_settings(), "league_platform", "sleeper")
+    monkeypatch.setattr(get_settings(), "league_id", "")
+    with pytest.raises(RuntimeError, match="connect a league"):
+        Demo(None).league()
+
+
+def test_connect_sleeper(monkeypatch):
+    import httpx
+
+    def handler(request):
+        path = request.url.path
+        if path == "/v1/user/vz_test":
+            return httpx.Response(200, json={"user_id": "77", "display_name": "VZ"})
+        if path == "/v1/user/ghost":
+            return httpx.Response(200, content=b"null")  # Sleeper: null = no such user
+        if path == "/v1/state/nfl":
+            return httpx.Response(200, json={"season": "2026", "league_season": "2026"})
+        if path == "/v1/user/77/leagues/nfl/2026":
+            return httpx.Response(200, json=[
+                {"league_id": "111", "name": "Home", "season": "2026", "total_rosters": 8,
+                 "status": "in_season", "scoring_settings": {"rec": 0.5}},
+                {"league_id": "222", "name": "Work", "season": "2026", "total_rosters": 12,
+                 "status": "in_season", "scoring_settings": {"rec": 1.0}}])
+        return httpx.Response(500)
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    client = TestClient(app)
+    r = client.get("/connect/sleeper/vz_test").json()
+    assert r["user"] == {"user_id": "77", "display_name": "VZ"} and r["season"] == 2026
+    assert [(lg["key"], lg["teams"], lg["scoring_format"]) for lg in r["leagues"]] == [
+        ("sleeper:111", 8, "half"), ("sleeper:222", 12, "ppr")]
+    assert client.get("/connect/sleeper/ghost").status_code == 404
+    assert client.get("/connect/sleeper/bad%20name!").status_code == 400
