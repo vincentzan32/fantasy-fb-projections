@@ -66,6 +66,24 @@ class ScoringRules(BaseModel):
 # interceptions are -1. Stored fantasy points, the model and projections all use this.
 LEAGUE_SCORING = ScoringRules(passing_interceptions=-1.0)
 
+# Scoring formats with their own models: points per reception. Every other rule is
+# LEAGUE_SCORING's. Stored points are full PPR, so a format's points are
+# PPR - (1 - ppr) * receptions, with no re-ingest (see docs/multi-league.md).
+SCORING_FORMATS = {"ppr": 1.0, "half": 0.5, "std": 0.0}
+FORMAT_LABELS = {"ppr": "full PPR", "half": "half PPR", "std": "standard"}
+DEFAULT_FORMAT = "ppr"
+
+
+def format_rules(fmt: str) -> ScoringRules:
+    """The scoring rules a format's projections assume."""
+    return LEAGUE_SCORING.model_copy(update={"receptions": SCORING_FORMATS[fmt]})
+
+
+def nearest_format(points_per_reception: float) -> str:
+    """The format closest to a league's reception scoring (ties go to more PPR)."""
+    return min(SCORING_FORMATS,
+               key=lambda f: (abs(SCORING_FORMATS[f] - points_per_reception), -SCORING_FORMATS[f]))
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", extra="ignore")
