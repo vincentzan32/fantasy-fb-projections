@@ -9,8 +9,9 @@ simulation, built for an 8-team full-PPR Sleeper league (ESPN is supported too).
 
 ## What it does
 
-- **Projects every player's weekly fantasy points** with a LightGBM model trained on
-  2018–2025 NFL data, with a **calibrated range** (5th–95th percentile) for each projection.
+- **Projects every player's weekly fantasy points**, kickers and team defenses included,
+  with LightGBM models trained on 2018–2025 NFL data, and a **calibrated range**
+  (5th–95th percentile) for each projection.
 - **Start/sit:** the probability that player A outscores player B, from 10,000 simulated games.
 - **Trade evaluator:** simulated rest-of-season points and playoff odds for both teams,
   before vs. after a trade.
@@ -24,20 +25,30 @@ The model was trained on 2018–2023, tuned on 2024, and evaluated **once** on 2
 
 | Position | Model MAE | Last-3 MAE | Season-avg MAE | Model RMSE | Best baseline RMSE | Model Spearman | Best baseline Spearman |
 |---|---|---|---|---|---|---|---|
-| **All** | **4.10** | 4.68 | 4.44 | **5.94** | 6.38 | **0.64** | 0.59 |
-| QB | **6.07** | 6.86 | 6.63 | **7.68** | 8.65 | **0.53** | 0.44 |
+| **All** | **4.09** | 4.68 | 4.44 | **5.94** | 6.38 | **0.64** | 0.59 |
+| QB | **6.04** | 6.86 | 6.63 | **7.70** | 8.65 | **0.52** | 0.44 |
 | RB | **4.10** | 4.66 | 4.31 | **6.11** | 6.40 | **0.73** | 0.71 |
-| WR | **3.97** | 4.53 | 4.38 | **5.77** | 6.18 | **0.66** | 0.61 |
-| TE | **3.33** | 3.85 | 3.59 | **4.95** | 5.25 | **0.64** | 0.59 |
+| WR | **3.96** | 4.53 | 4.38 | **5.76** | 6.18 | **0.67** | 0.61 |
+| TE | **3.32** | 3.85 | 3.59 | **4.96** | 5.25 | **0.64** | 0.59 |
 
-Points use the league's scoring (full PPR, interceptions −1).
+Kickers and team defenses have their own smaller model (same split, same baselines):
 
-- **MAE 7.6% and RMSE 6.9% better than the best baseline.** Among fantasy-relevant
-  players (roughly the startable pool each week), MAE is 8.0% better.
+| Position | Model MAE | Last-3 MAE | Season-avg MAE | Model RMSE | Best baseline RMSE | Model Spearman | Best baseline Spearman |
+|---|---|---|---|---|---|---|---|
+| K | **3.84** | 4.39 | 4.16 | **4.80** | 5.23 | **0.14** | 0.12 |
+| DEF | **4.74** | 5.40 | 5.10 | **5.94** | 6.55 | **0.29** | 0.08 |
+
+Points use the league's scoring (full PPR, interceptions −1, Sleeper's standard K and DEF
+scoring).
+
+- **MAE 7.9% and RMSE 6.9% better than the best baseline.** Among fantasy-relevant
+  players (roughly the startable pool each week), MAE is 8.2% better.
+- **K/DEF: MAE 7.3% better.** Week-to-week rankings are noisy for every method, but the
+  model's Vegas and matchup features rank defenses far better than recent averages do.
 - **Spearman** is the rank correlation within position each week. It matters most for
   start/sit, which is a ranking problem.
-- **Uncertainty is calibrated:** the 80% interval contains 80.1% of actual 2025 outcomes,
-  and the 50% interval contains 50.9%.
+- **Uncertainty is calibrated:** the 80% interval contains 80.2% of actual 2025 outcomes,
+  and the 50% interval contains 51.3%.
 - MAE is reported for the median model and RMSE for the mean model, because each model
   minimizes that metric (explained below).
 
@@ -81,6 +92,14 @@ frontend/    React + TypeScript + Tailwind, hand-built SVG charts
   nflverse's `fantasy_points_ppr` found 19 mismatches in 52,140 rows. Every one is +6
   points from a fumble-recovery TD by an offensive player, which nflverse leaves out and
   ESPN/Sleeper count.
+- **Kickers and team defenses** are stored in the same `player_weeks` table. A defense's ID
+  is its team code (`DET`), which is also Sleeper's ID for it. Its stats are the sum of the
+  team's defensive box scores, and points allowed follow Sleeper's rule: the opponent's
+  score minus its defensive TDs and safeties (the defense wasn't on the field for those).
+  They get their own LightGBM model rather than joining the offense one. They have none of
+  the usage features (targets, snaps) that drive offense, their signal is mostly Vegas
+  (team total for kickers, opponent total for defenses), and keeping them separate leaves
+  the offense model and its backtest untouched.
 - **Idempotent ingest:** every table has a natural key, and loads use
   `INSERT … ON CONFLICT DO UPDATE`. Re-runs update rows in place, which also picks up late
   stat corrections. Chunks are sized to stay under Postgres's 65,535 bind-parameter limit.
@@ -120,7 +139,7 @@ drift between training and serving, and a test checks this too. Features include
   distribution per position. A boom-or-bust WR gets a wider band than a steady QB.
 - **Conformal calibration:** out of sample the raw quantiles were slightly too narrow (77%
   coverage for a nominal 80%). Each quantile is shifted by the q-th quantile of its
-  residuals on the 2024 validation season. That brought 2025 coverage to 80.1%.
+  residuals on the 2024 validation season. That brought 2025 coverage to 80.2%.
 
 ### Simulation
 - **Sampling:** the 7 quantiles define a piecewise-linear inverse CDF, sampled with
@@ -146,8 +165,10 @@ drift between training and serving, and a test checks this too. Features include
   get no projections until they're activated.
 - Players are simulated independently. Same-team correlation (a QB and his WR) and
   game-script effects aren't modeled.
-- Kickers and team defenses aren't modeled. Each gets a league-average normal
-  distribution, which is identical for every team, so it adds matchup noise without bias.
+- Kicker and defense points are computed from nflverse box scores and checked against
+  Sleeper's own stats: kickers match almost exactly, and 90% of defense-weeks match exactly
+  (98% within a point). The gap is special-teams fumble recoveries, which the league scores
+  at 1 point but nflverse doesn't separate from defensive recoveries (scored at 2).
 
 ## Running locally
 
