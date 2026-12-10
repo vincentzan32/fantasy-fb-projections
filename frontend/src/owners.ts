@@ -1,19 +1,12 @@
-import { api, type Owners } from './api'
-import { useAsync } from './hooks'
+import type { Owners } from './api'
+import { useLeague } from './league'
 
-// One request per page load, shared by every component that labels players by owner.
-let cached: Promise<Owners> | undefined
-
-/** Who rosters whom in the connected league. Errors (no league configured) just mean no
- * owner labels: pages that use this keep working without them. */
+/** Who rosters whom in the active league (loaded once by LeagueProvider; my_team_id is the
+ * team you picked). Errors (no league configured) just mean no owner labels: pages that
+ * use this keep working without them. */
 export function useOwners() {
-  return useAsync(() => {
-    cached ??= api.owners().catch((e) => {
-      cached = undefined // let a later page retry
-      throw e
-    })
-    return cached
-  }, [])
+  const lg = useLeague()
+  return { data: lg.owners, error: lg.ownersError, loading: lg.ownersLoading }
 }
 
 export type OwnerFilter = 'all' | 'available' | 'mine' | `team:${string}`

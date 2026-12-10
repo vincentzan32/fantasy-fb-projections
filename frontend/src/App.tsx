@@ -1,8 +1,10 @@
 import { NavLink, Route, Routes } from 'react-router-dom'
 import { api } from './api'
+import { LeagueSwitcher } from './components/LeagueSwitcher'
 import { TooltipProvider } from './components/Tooltip'
 import { Logo, ThemeToggle } from './components/ui'
 import { useAsync } from './hooks'
+import { useLeague } from './league'
 import Advisor from './pages/Advisor'
 import Player from './pages/Player'
 import Playoffs from './pages/Playoffs'
@@ -21,6 +23,7 @@ const NAV = [
 
 export default function App() {
   const meta = useAsync(() => api.meta(), [])
+  const lg = useLeague()
   return (
     <TooltipProvider>
       <header className="sticky top-0 z-40 border-b backdrop-blur-xl"
@@ -41,8 +44,9 @@ export default function App() {
               </NavLink>
             ))}
           </nav>
+          <LeagueSwitcher siteLeague={meta.data?.default_league} />
           {meta.data && (
-            <span className="hidden items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium md:inline-flex"
+            <span className="hidden items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium xl:inline-flex"
               style={{ borderColor: 'var(--border)' }} title={`Model ${meta.data.model_version}, updated ${meta.data.projections_updated}`}>
               <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--good)' }} aria-hidden />
               {meta.data.season} · Week {meta.data.next_week}
@@ -52,7 +56,8 @@ export default function App() {
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-4 pt-8 pb-16">
-        <div className="fade-up">
+        {/* A new league or scoring format remounts the pages, so they refetch for it. */}
+        <div className="fade-up" key={`${lg.league?.key ?? 'site'}|${lg.scoring}`}>
           <Routes>
             <Route path="/" element={<Rankings />} />
             <Route path="/player" element={<Player />} />
