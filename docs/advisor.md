@@ -18,7 +18,7 @@ Each item lands on its own branch, merged into `dev` with ruff and tests passing
 - [x] 2. Advisor: drafted trade messages
 - [x] 3. API: `GET /advisor/{team_id}` (cached) and `POST /advisor/chat`
 - [x] 4. LLM: provider interface (Gemini, Claude, fake) with function calling and error handling
-- [ ] 5. Frontend: Advisor page (cards, copy buttons, chat panel)
+- [x] 5. Frontend: Advisor page (cards, copy buttons, chat panel)
 - [ ] 6. Tests: unit, API (fake LLM), integration (real data), Playwright (fake provider)
 - [ ] 6. Release: all layers green, merge to `main`, CI green
 
@@ -184,5 +184,22 @@ combined into a total and spread the same way real lines are. Weeks 14-18 now av
 - Keys live in Settings (`.env`) and are only read by the backend. History from the browser
   is plain text (last 10 turns); messages are capped at 1,000 characters.
 
-## Design and tradeoffs (continued)
+### Frontend (`frontend/src/pages/Advisor.tsx`)
 
+- **One request per team.** The page fetches `GET /advisor/{team_id}` once and renders
+  every card from it. The first load takes about 7 s (20,000 sims); after that the
+  report is cached per projection version and loads in under half a second.
+- **The team is in the URL** (`/advisor?team=3`), so a view can be linked or reloaded.
+  With no `team` param the server picks `MY_TEAM` (`vzhang49`).
+- **Cards follow the report's sections**: start/sit swaps (with injury alerts), waiver
+  adds, K/DEF streaming, IR stashes, then 2-team and 3-way trade ideas. Each trade card
+  shows both sides' title-odds change so a lopsided idea is visible at a glance.
+- **Drafted messages are text plus a Copy button**, nothing more. The app has no way to
+  send anything to Sleeper. The clipboard API has an `execCommand` fallback for
+  non-HTTPS origins.
+- **Chat panel** sits on the right (sticky on wide screens, below the report on narrow
+  ones). It sends the last 10 turns as history and is reset when the team changes. A 429
+  shows "Advisor is busy, try again in a minute"; a 503 says chat isn't configured, while
+  the rest of the page keeps working.
+- Deltas that round to zero print as `0.0` in neutral grey, so "+0.0 pp" never reads as a
+  gain.
