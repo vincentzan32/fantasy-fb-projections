@@ -5,7 +5,7 @@ num_tree_per_iteration=1
 label_index=0
 max_feature_idx=22
 objective=quantile
-feature_names=roll3_fantasy_points_ppr roll5_fantasy_points_ppr std_fantasy_points_ppr roll8_fp_std roll5_fp_max def_roll5_pts_allowed def_std_pts_allowed prev_season_ppg prev_season_games games_season games_career weeks_since_last_game is_home team_spread total_line implied_team_total opp_implied_total rest_days opp_rest_days div_game is_dome week position
+feature_names=roll3_fantasy_points roll5_fantasy_points std_fantasy_points roll8_fp_std roll5_fp_max def_roll5_pts_allowed def_std_pts_allowed prev_season_ppg prev_season_games games_season games_career weeks_since_last_game is_home team_spread total_line implied_team_total opp_implied_total rest_days opp_rest_days div_game is_dome week position
 feature_infos=[-3:26] [-3:26] [-4:40] [0:14.342743312012724] [-3:40] [-3:26] [-4:40] [-1:15.25] [1:17] [0:16] [0:145] [1:13] [0:1] [-22:22] [28.5:63.5] [9.75:36.25] [9.75:36.25] [4:17] [4:17] [0:1] [0:1] [1:18] -1:1:0
 tree_sizes=2429 2827 2902 2896 2902 2906 2895 2888 2895 2918 2896 2907 2938 2912 2925 2884 2895 2895 2913 2902 2908 2900 2927 2912 2904 2923 2927 2908 2916 2913 2954 2920 2915 2922 2908 2922 2911 2914 2934 2921 2917 2935 2901 2912 2940 2923 2908 2941 2932 2914 2928 2944 2919 2906 2911 2932 2929 2905 2940 2930 2948 2935 2923 2928 2921 2925 2937 2929 2930 2950 2916 2897 2909 2915 2918 2939 2931 2942 2942 2933 2919 2918 2940 2932 2916 2973 2964 2920 2915 2926 2902 2929 2934 2943 2929 2919 2959 2930 2931 2918 2929 2928 2942 2911 2936 2937 2920 2925 2926 2926 2915 2938 2906 2929 2930 2928 2931 2913 2924 2935 2922 2935 2950 2924 2930 2932 2944 2942 2930 2934 2935 2945 2934 2955 2926 2923 2939 2938 2909 2938 2936 2920 2920 2926 2920 2942 2958 2942 2922 2949 2959 2930 2934 2935 2943 2910 2925 2949
 
@@ -3120,13 +3120,13 @@ end of trees
 feature_importances:
 prev_season_ppg=500
 roll8_fp_std=405
-std_fantasy_points_ppr=398
+std_fantasy_points=398
 def_std_pts_allowed=391
 def_roll5_pts_allowed=320
 games_career=292
 opp_implied_total=288
-roll3_fantasy_points_ppr=272
-roll5_fantasy_points_ppr=269
+roll3_fantasy_points=272
+roll5_fantasy_points=269
 implied_team_total=243
 total_line=228
 team_spread=215

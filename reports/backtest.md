@@ -3,7 +3,8 @@
 Generated 2026-12-10 by `scripts/train.py`.
 
 ## Setup
-- **Target:** full-PPR fantasy points for one player in one regular-season game.
+- **Target:** full-PPR fantasy points for one player in one regular-season game (half-PPR
+  and standard models are summarized at the end).
 - **Split (time-based):** train 2018-2023, validate 2024, test 2025.
   The test season is used once, for the numbers below.
 - **Features:** 62, all computed from games strictly before the predicted week
@@ -131,3 +132,15 @@ baselines and quantile calibration as above.
 - Weekly rank correlation stays low for every method: a kicker's or defense's week is mostly
   noise. The model's edge is matchup awareness (Vegas totals, opponent history), which the
   averages can't see; it shows most for defenses.
+
+## Every scoring format (test season 2025, fantasy-relevant players)
+Leagues use the model set for the nearest format (points per reception 1 / 0.5 / 0). Each
+format is trained, selected, calibrated and tested exactly like the full-PPR model above,
+on labels and point features in that format. Kickers and defenses share one model: their
+scoring has no receptions.
+
+| format   | model   |   MAE (median) |   best baseline MAE | MAE gain   |   Spearman | 80% coverage   |
+|:---------|:--------|---------------:|--------------------:|:-----------|-----------:|:---------------|
+| full PPR | global  |          5.854 |               6.376 | 8.2%       |      0.345 | 80.2%          |
+| half PPR | global  |          5.372 |               5.882 | 8.7%       |      0.345 | 79.3%          |
+| standard | global  |          4.949 |               5.499 | 10.0%      |      0.338 | 78.8%          |
