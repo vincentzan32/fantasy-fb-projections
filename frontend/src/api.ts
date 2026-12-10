@@ -147,6 +147,14 @@ const qs = (params: Record<string, string | number | undefined>) => {
   return s ? `?${s}` : ''
 }
 
+export interface OwnerTeam { team_id: string; name: string; owner: string | null }
+export interface Owners {
+  league: string
+  my_team_id: string | null
+  teams: OwnerTeam[]
+  owners: Record<string, string> // player_id -> team_id; free agents are absent
+}
+
 export const api = {
   meta: () => request<Meta>('/meta'),
   projections: (week?: number, position?: string, limit = 150) =>
@@ -157,6 +165,7 @@ export const api = {
   startSit: (a: string, b: string, week?: number) =>
     request<StartSit>(`/startsit${qs({ a, b, week })}`),
   league: () => request<LeagueInfo>('/league'),
+  owners: () => request<Owners>('/league/owners'),
   playoffOdds: (n_sims = 10000) => request<PlayoffOdds>(`/league/playoff-odds${qs({ n_sims })}`),
   trade: (body: { team_a: string; team_b: string; a_gives: string[]; b_gives: string[] }) =>
     request<TradeResult>('/trade/evaluate', { method: 'POST', body: JSON.stringify(body) }),
