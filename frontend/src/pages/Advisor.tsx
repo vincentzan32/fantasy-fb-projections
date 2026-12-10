@@ -105,7 +105,7 @@ function CopyButton({ text, label = 'Copy message' }: { text: string; label?: st
 
 function Message({ text }: { text: string }) {
   return (
-    <div className="mt-3 rounded-lg p-3 text-sm" style={{ background: 'var(--surface-2)' }}>
+    <div className="mt-3 rounded-lg p-3 text-sm" style={{ background: 'var(--surface-2)' }} data-testid="drafted-message">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="eyebrow">Drafted message (not sent)</span>
         <CopyButton text={text} />

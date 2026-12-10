@@ -19,7 +19,7 @@ Each item lands on its own branch, merged into `dev` with ruff and tests passing
 - [x] 3. API: `GET /advisor/{team_id}` (cached) and `POST /advisor/chat`
 - [x] 4. LLM: provider interface (Gemini, Claude, fake) with function calling and error handling
 - [x] 5. Frontend: Advisor page (cards, copy buttons, chat panel)
-- [ ] 6. Tests: unit, API (fake LLM), integration (real data), Playwright (fake provider)
+- [x] 6. Tests: unit, API (fake LLM), integration (real data), Playwright (fake provider)
 - [ ] 6. Release: all layers green, merge to `main`, CI green
 
 ## Design and tradeoffs
@@ -203,3 +203,16 @@ combined into a total and spread the same way real lines are. Weeks 14-18 now av
   the rest of the page keeps working.
 - Deltas that round to zero print as `0.0` in neutral grey, so "+0.0 pp" never reads as a
   gain.
+
+### Tests
+
+| Layer | Where | What it checks |
+|---|---|---|
+| Unit | `tests/test_advisor.py` | A 4-team synthetic league with a fixed seed: identical reports on rerun, legal best lineups, waiver/IR room logic, trades only between owned players within roster limits, 3-way trades where each team gives and gets one, drafted messages that name the partner and every player and never read "8% to 8%" |
+| API + chat | `tests/test_api.py`, `tests/test_chat.py` | Every advisor endpoint and error path (404, 503 no projections, 503 no key, 429 busy with `Retry-After`, 502) through a fake service; the two-call chat loop, tool errors fed back to the model, and both providers' message conversion. Fake LLM only, so no network in CI |
+| Integration | `tests/integration/test_live_advisor.py` | The real league and projections: every recommendation is legal there (eligible, available starters in the platform's slots; adds are free agents; trades move owned players and fit roster limits; messages name the players), the report is cached, chat answers from the real report via the fake provider. Skips without the app database |
+| Live LLM | `tests/integration/test_live_llm.py` | One real Gemini function-calling round trip. Opt-in (`FFPROJ_LIVE_LLM=1`) so it never spends quota by accident |
+| End-to-end | `frontend/e2e/advisor.spec.ts` | Edge via Playwright against its own API (:8001, `LLM_PROVIDER=fake`) and a production build (:5174): every section renders, switching teams updates the URL and survives a reload, Copy puts the exact message on the clipboard, a suggestion and a follow-up get answers, a 429 shows the busy message. Fails on any console error |
+
+Tests never touch the app database except read-only integration tests; the migration test
+still refuses to run when `TEST_DATABASE_URL` equals `DATABASE_URL`.
