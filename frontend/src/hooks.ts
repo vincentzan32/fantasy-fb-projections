@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 export interface Async<T> {
   data: T | undefined
@@ -31,6 +31,40 @@ export function useDebounced<T>(value: T, ms = 250): T {
     return () => clearTimeout(t)
   }, [value, ms])
   return v
+}
+
+/** Whether a CSS media query matches. Updates on resize and rotation. */
+export function useMediaQuery(query: string): boolean {
+  const subscribe = useCallback((onChange: () => void) => {
+    const m = window.matchMedia(query)
+    m.addEventListener('change', onChange)
+    return () => m.removeEventListener('change', onChange)
+  }, [query])
+  return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches)
+}
+
+/** Phone-sized screens: below Tailwind's sm breakpoint (640px). */
+export const usePhone = () => useMediaQuery('(max-width: 639.98px)')
+/** Touch screens can't hover, so help text says tap there. */
+export const useCanHover = () => useMediaQuery('(hover: hover)')
+
+/**
+ * A callback ref and the current width of the element it's attached to (0 until it
+ * mounts), for SVG charts that draw at an exact pixel width. Attach it to a wrapper
+ * without padding. Kept current with a ResizeObserver (rotation, window resizes).
+ */
+export function useWidth(): [(el: HTMLElement | null) => void, number] {
+  const [width, setWidth] = useState(0)
+  const observer = useRef<ResizeObserver | null>(null)
+  const ref = useCallback((el: HTMLElement | null) => {
+    observer.current?.disconnect()
+    observer.current = null
+    if (!el) return
+    setWidth(el.clientWidth)
+    observer.current = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)))
+    observer.current.observe(el)
+  }, [])
+  return [ref, width]
 }
 
 export const pct = (p: number, digits = 0) => `${(p * 100).toFixed(digits)}%`
