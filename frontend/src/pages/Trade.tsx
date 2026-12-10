@@ -87,7 +87,7 @@ export default function Trade() {
             <SideResult side={result.team_b} color="var(--series-2)" />
           </div>
           <p className="muted mt-3 text-xs">
-            {result.n_sims.toLocaleString()} simulations of weeks {result.weeks.join(', ')}. Lineups are set by projection each week.
+            {result.n_sims.toLocaleString()} simulations of week{result.weeks.length === 1 ? '' : 's'} {result.weeks.join(', ')}. Lineups are set by projection each week.
           </p>
         </div>
       )}
@@ -151,7 +151,7 @@ function Delta({ value, fmt }: { value: number; fmt: (v: number) => string }) {
   const up = value > 0.0005
   const down = value < -0.0005
   return (
-    <span className="tabular inline-flex items-center rounded-md px-1.5 py-px text-xs font-bold"
+    <span className="tabular inline-flex items-center rounded-md px-1.5 py-px text-xs font-bold whitespace-nowrap"
       style={{
         color: up ? 'var(--good)' : down ? 'var(--critical)' : 'var(--text-secondary)',
         background: up ? 'var(--good-soft)' : down ? 'var(--critical-soft)' : 'var(--surface-2)',
@@ -177,14 +177,14 @@ function SideResult({ side, color }: { side: TradeSide; color: string }) {
     },
   ].filter(Boolean) as { label: string; after: string; before: string; delta: number; fmt: (v: number) => string }[]
   return (
-    <div className="card relative overflow-hidden p-5">
+    <div className="card relative overflow-hidden p-4 sm:p-5">
       <div className="absolute inset-x-0 top-0 h-1" style={{ background: color }} aria-hidden />
       <h3 className="font-semibold">{side.name}</h3>
-      <dl className="mt-4 grid gap-3" style={{ gridTemplateColumns: `repeat(${stats.length}, minmax(0, 1fr))` }}>
+      <dl className="mt-4 grid gap-2 sm:gap-3" style={{ gridTemplateColumns: `repeat(${stats.length}, minmax(0, 1fr))` }}>
         {stats.map((s) => (
-          <div key={s.label} className="rounded-xl px-3.5 py-3" style={{ background: 'var(--surface-2)' }}>
+          <div key={s.label} className="rounded-xl px-2.5 py-2.5 sm:px-3.5 sm:py-3" style={{ background: 'var(--surface-2)' }}>
             <dt className="eyebrow">{s.label}</dt>
-            <dd className="tabular mt-1 text-2xl font-bold tracking-tight">{s.after}</dd>
+            <dd className="tabular mt-1 text-xl font-bold tracking-tight sm:text-2xl">{s.after}</dd>
             <dd className="mt-1 flex flex-wrap items-center gap-1.5 text-xs"><Delta value={s.delta} fmt={s.fmt} /> <span className="faint">from {s.before}</span></dd>
           </div>
         ))}

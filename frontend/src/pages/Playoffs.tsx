@@ -1,13 +1,16 @@
 import { api } from '../api'
 import { Meter, SeedHeatmap } from '../components/charts'
 import { ErrorBox, Loading, PageTitle } from '../components/ui'
-import { pct, pts, useAsync } from '../hooks'
+import { pct, pts, useAsync, useCanHover } from '../hooks'
 
 export default function Playoffs() {
   const odds = useAsync(() => api.playoffOdds(10000), [])
   const o = odds.data
   const bracket = !!o && o.playoff_weeks.length > 0 && o.teams.some((t) => t.champion_prob != null)
   const favorite = bracket && o ? o.teams[0] : null
+  const canHover = useCanHover()
+  // Phones: the team column stays put while the numbers scroll sideways under it.
+  const stick = 'max-sm:sticky max-sm:left-0 max-sm:border-r max-sm:border-[var(--grid)]'
   return (
     <div>
       <PageTitle eyebrow={o?.league} title="Playoff odds"
@@ -34,13 +37,13 @@ export default function Playoffs() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th className="py-2.5 pr-2 pl-5">Team</th>
+                    <th className={`py-2.5 pr-2 pl-4 sm:pl-5 max-sm:z-[2] ${stick}`}>Team</th>
                     <th className="px-2">Record</th>
-                    <th className="px-2 text-right">PF</th>
+                    <th className="hidden px-2 text-right sm:table-cell">PF</th>
                     <th className="px-2">Make playoffs</th>
-                    <th className="px-2 text-right">#1 seed</th>
-                    {bracket && <th className="px-2 text-right">Reach final</th>}
                     {bracket && <th className="px-2">Win title</th>}
+                    {bracket && <th className="px-2 text-right">Reach final</th>}
+                    <th className="px-2 text-right">#1 seed</th>
                     <th className="px-2 text-right">Proj. wins</th>
                     <th className="pr-5 pl-2 text-right">Pts left</th>
                   </tr>
@@ -48,18 +51,21 @@ export default function Playoffs() {
                 <tbody>
                   {o.teams.map((t, i) => (
                     <tr key={t.team_id}>
-                      <td className="py-2.5 pr-2 pl-5">
-                        <span className="flex items-center gap-3">
-                          <span className="faint tabular w-4 text-xs font-semibold">{i + 1}</span>
+                      <td className={`py-2.5 pr-2 pl-4 sm:pl-5 max-sm:z-[1] max-sm:max-w-40 max-sm:bg-[var(--surface-1)] ${stick}`}>
+                        <span className="flex items-center gap-2 max-sm:min-w-32 sm:gap-3">
+                          <span className="faint tabular w-4 shrink-0 text-xs font-semibold">{i + 1}</span>
                           <span className="font-semibold">{t.name}</span>
                         </span>
                       </td>
-                      <td className="tabular px-2 font-medium">{t.wins}-{t.losses}{t.ties ? `-${t.ties}` : ''}</td>
-                      <td className="muted tabular px-2 text-right">{pts(t.points_for)}</td>
+                      <td className="tabular px-2 font-medium whitespace-nowrap">
+                        {t.wins}-{t.losses}{t.ties ? `-${t.ties}` : ''}
+                        <span className="faint block text-[11px] font-normal sm:hidden">{Math.round(t.points_for)} PF</span>
+                      </td>
+                      <td className="muted tabular hidden px-2 text-right sm:table-cell">{pts(t.points_for)}</td>
                       <td className="px-2"><Meter value={t.playoff_prob} width={90} /></td>
-                      <td className="muted tabular px-2 text-right">{pct(t.first_seed_prob)}</td>
-                      {bracket && <td className="muted tabular px-2 text-right">{pct(t.finals_prob ?? 0)}</td>}
                       {bracket && <td className="px-2"><Meter value={t.champion_prob ?? 0} width={90} /></td>}
+                      {bracket && <td className="muted tabular px-2 text-right">{pct(t.finals_prob ?? 0)}</td>}
+                      <td className="muted tabular px-2 text-right">{pct(t.first_seed_prob)}</td>
                       <td className="muted tabular px-2 text-right">{t.expected_wins.toFixed(1)}</td>
                       <td className="muted tabular pr-5 pl-2 text-right" title="Projected points over the rest of the regular season">{pts(t.ros_points_mean)}</td>
                     </tr>
@@ -68,9 +74,9 @@ export default function Playoffs() {
               </table>
             </div>
           </div>
-          <div className="card p-6">
+          <div className="card p-5 sm:p-6">
             <h2 className="font-semibold">Final seed distribution</h2>
-            <p className="muted mb-4 text-xs">Share of simulations each team finishes in each seed. Seeds left of the line make the playoffs. Hover a cell for its exact value.</p>
+            <p className="muted mb-4 text-xs">Share of simulations each team finishes in each seed. Seeds left of the line make the playoffs. {canHover ? 'Hover' : 'Tap'} a cell for its exact value.</p>
             <SeedHeatmap rows={o.teams.map((t) => ({ name: t.name, dist: t.seed_dist }))} playoffTeams={o.playoff_teams} />
           </div>
         </div>

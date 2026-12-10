@@ -2,7 +2,7 @@
 // surface rings on dots, hairline recessive grid, hover + keyboard tooltips on every mark.
 
 import type { GamePoints, Quantiles } from '../api'
-import { pct, pts } from '../hooks'
+import { pct, pts, useWidth } from '../hooks'
 import { TipRow, useTipHandlers } from './Tooltip'
 
 /** Clean tick values covering [min, max]. */
@@ -153,7 +153,7 @@ function Column({ g, cx, w, y, base, showLabel }: { g: GamePoints; cx: number; w
 export function Meter({ value, width = 120 }: { value: number; width?: number }) {
   return (
     <span className="inline-flex items-center gap-2">
-      <svg width={width} height={8} aria-hidden>
+      <svg width={width} height={8} aria-hidden className="hidden sm:block">
         <rect width={width} height={8} rx={4} fill="var(--seq-100)" opacity={0.6} />
         {value > 0 && <rect width={Math.max(8, value * width)} height={8} rx={4} fill="var(--series-1)" />}
       </svg>
@@ -171,13 +171,19 @@ function seqStep(p: number): { fill: string; ink: string } {
   return { fill: `var(${SEQ[i]})`, ink: `var(--seq-ink-${i})` }
 }
 
+/** Seeds across, teams down. Shrinks to fit a narrow card (a phone) down to 26px cells,
+ * and scrolls sideways past that (a big league on a small phone). */
 export function SeedHeatmap({ rows, playoffTeams }: { rows: { name: string; dist: number[] }[]; playoffTeams: number }) {
+  const [ref, avail] = useWidth()
   const n = rows[0]?.dist.length ?? 0
-  const cell = 44
-  const labelW = 150
+  const fits = avail >= 150 + n * 44 + 4
+  const labelW = fits ? 150 : 96
+  const cell = fits ? 44 : Math.max(26, Math.floor((avail - labelW - 4) / Math.max(1, n)))
+  const rowH = Math.max(24, Math.round(cell * 0.66))
+  const maxChars = fits ? 20 : 13
   return (
-    <div className="overflow-x-auto">
-      <svg width={labelW + n * cell + 4} height={22 + rows.length * (cell * 0.66)} role="img" aria-label="Probability of each final seed by team">
+    <div className="overflow-x-auto" ref={ref}>
+      {avail > 0 && <svg width={labelW + n * cell + 4} height={22 + rows.length * rowH} role="img" aria-label="Probability of each final seed by team">
         {Array.from({ length: n }, (_, s) => (
           <text key={s} x={labelW + s * cell + cell / 2} y={14} textAnchor="middle" fontSize={11}
             fill="var(--text-secondary)" fontWeight={s < playoffTeams ? 600 : 400}>
@@ -185,16 +191,16 @@ export function SeedHeatmap({ rows, playoffTeams }: { rows: { name: string; dist
           </text>
         ))}
         <line x1={labelW + playoffTeams * cell + 1} x2={labelW + playoffTeams * cell + 1} y1={18}
-          y2={22 + rows.length * cell * 0.66} stroke="var(--axis)" strokeWidth={1} />
+          y2={22 + rows.length * rowH} stroke="var(--axis)" strokeWidth={1} />
         {rows.map((r, ri) => (
-          <g key={r.name} transform={`translate(0, ${22 + ri * cell * 0.66})`}>
-            <text x={labelW - 8} y={cell * 0.33 + 4} textAnchor="end" fontSize={12} fill="var(--text-primary)">
-              {r.name.length > 20 ? `${r.name.slice(0, 19)}…` : r.name}
+          <g key={r.name} transform={`translate(0, ${22 + ri * rowH})`}>
+            <text x={labelW - 8} y={rowH / 2 + 4} textAnchor="end" fontSize={fits ? 12 : 11} fill="var(--text-primary)">
+              {r.name.length > maxChars ? `${r.name.slice(0, maxChars - 1)}…` : r.name}
             </text>
-            {r.dist.map((p, s) => <HeatCell key={s} p={p} x={labelW + s * cell} w={cell} h={cell * 0.66} team={r.name} seed={s + 1} />)}
+            {r.dist.map((p, s) => <HeatCell key={s} p={p} x={labelW + s * cell} w={cell} h={rowH} team={r.name} seed={s + 1} />)}
           </g>
         ))}
-      </svg>
+      </svg>}
     </div>
   )
 }
@@ -207,8 +213,8 @@ function HeatCell({ p, x, w, h, team, seed }: { p: number; x: number; w: number;
       <rect x={x + 1} y={1} width={w - 2} height={h - 2} rx={4} fill={fill}
         stroke={p < 0.005 ? 'var(--grid)' : 'none'} strokeWidth={1} />
       {p >= 0.1 && (
-        <text x={x + w / 2} y={h / 2 + 4} textAnchor="middle" fontSize={11} fill={ink} className="tabular">
-          {pct(p)}
+        <text x={x + w / 2} y={h / 2 + 4} textAnchor="middle" fontSize={w < 36 ? 10 : 11} fill={ink} className="tabular">
+          {w < 36 ? Math.round(p * 100) : pct(p)}{/* narrow cells: the number without "%" */}
         </text>
       )}
     </g>
@@ -231,15 +237,19 @@ export function WinSplit({ a, b }: {
   return (
     <div>
       <div className="mb-2 flex items-end justify-between gap-4 text-sm">
-        <span className="flex items-center gap-2">
-          <span className="h-2.5 w-2.5 rounded-full" style={{ background: a.color }} aria-hidden />
-          <span className="font-medium">{a.name}</span>
+        <span className="flex min-w-0 flex-col gap-x-2 sm:flex-row sm:items-center">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: a.color }} aria-hidden />
+            <span className="truncate font-medium">{a.name}</span>
+          </span>
           <span className="tabular text-lg font-bold">{pct(a.p)}</span>
         </span>
-        <span className="flex items-center gap-2">
+        <span className="flex min-w-0 flex-col items-end gap-x-2 sm:flex-row-reverse sm:items-center">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-medium">{b.name}</span>
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: b.color }} aria-hidden />
+          </span>
           <span className="tabular text-lg font-bold">{pct(b.p)}</span>
-          <span className="font-medium">{b.name}</span>
-          <span className="h-2.5 w-2.5 rounded-full" style={{ background: b.color }} aria-hidden />
         </span>
       </div>
       <div className="flex h-3 w-full gap-[2px]" role="img"

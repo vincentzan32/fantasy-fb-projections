@@ -3,9 +3,10 @@ import { useSearchParams } from 'react-router-dom'
 import { api, type PlayerHit, type Projection } from '../api'
 import { RangeAxis, RangeBar, RangeKey, WinSplit } from '../components/charts'
 import { EmptyState, ErrorBox, Icon, Loading, PageTitle, PlayerSearch, PositionBadge } from '../components/ui'
-import { pct, pts, useAsync } from '../hooks'
+import { pct, pts, useAsync, useWidth } from '../hooks'
 
 const BAR_W = 380
+const LABEL_W = 160 // the name column beside the bars (w-40); on narrow cards names go above
 
 export default function StartSit() {
   // Selected players live in the URL (?a=&b=) so a comparison can be shared as a link.
@@ -35,6 +36,9 @@ export default function StartSit() {
   const other = r && (aWins ? r.b : r.a)
   const edge = r ? Math.max(r.p_a, r.p_b) : 0
   const confidence = edge < 0.55 ? 'Coin flip' : edge < 0.65 ? 'Slight edge' : edge < 0.8 ? 'Clear edge' : 'Easy call'
+  const [rangesRef, rangesW] = useWidth()
+  const stacked = rangesW < LABEL_W + 300
+  const barW = stacked ? rangesW : Math.min(BAR_W, rangesW - LABEL_W)
 
   return (
     <div>
@@ -60,7 +64,7 @@ export default function StartSit() {
       )}
       {r && pick && other && (
         <div className="space-y-5 transition-opacity" style={{ opacity: res.loading ? 0.55 : 1 }}>
-          <section className="card p-6">
+          <section className="card p-5 sm:p-6">
             <div className="eyebrow">Start</div>
             <h2 className="mt-1 flex flex-wrap items-center gap-3 text-3xl font-bold tracking-tight">
               {pick.name}
@@ -82,22 +86,24 @@ export default function StartSit() {
             <PlayerCard p={r.b} prob={r.p_b} color="var(--series-2)" winner={!aWins} />
           </div>
 
-          <section className="card p-6">
+          <section className="card p-5 sm:p-6">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h3 className="font-semibold">Outcome ranges</h3>
               <RangeKey />
             </div>
-            <div className="overflow-x-auto">
-              <div className="ml-40"><RangeAxis domain={domain} width={BAR_W} /></div>
-              {[{ p: r.a, color: 'var(--series-1)' }, { p: r.b, color: 'var(--series-2)' }].map(({ p, color }) => (
-                <div key={p.player_id} className="flex items-center">
-                  <span className="flex w-40 shrink-0 items-center gap-2 text-sm">
-                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} aria-hidden />
-                    <span className="truncate font-medium">{p.name}</span>
-                  </span>
-                  <RangeBar q={p.quantiles} mean={p.mean} domain={domain} width={BAR_W} color={color} label={p.name ?? undefined} />
-                </div>
-              ))}
+            <div ref={rangesRef}>
+              {rangesW > 0 && <>
+                <div className={stacked ? '' : 'ml-40'}><RangeAxis domain={domain} width={barW} /></div>
+                {[{ p: r.a, color: 'var(--series-1)' }, { p: r.b, color: 'var(--series-2)' }].map(({ p, color }) => (
+                  <div key={p.player_id} className={stacked ? 'mt-2' : 'flex items-center'}>
+                    <span className={`flex min-w-0 items-center gap-2 text-sm ${stacked ? '' : 'w-40 shrink-0'}`}>
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} aria-hidden />
+                      <span className="truncate font-medium">{p.name}</span>
+                    </span>
+                    <RangeBar q={p.quantiles} mean={p.mean} domain={domain} width={barW} color={color} label={p.name ?? undefined} />
+                  </div>
+                ))}
+              </>}
             </div>
           </section>
         </div>

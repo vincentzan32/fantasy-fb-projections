@@ -3,7 +3,7 @@ import { api } from '../api'
 import { GamesChart, RangeAxis, RangeBar, RangeKey } from '../components/charts'
 import { OwnerTag } from '../components/owners'
 import { EmptyState, ErrorBox, Icon, Loading, PageTitle, PlayerSearch, PositionBadge, StatTile } from '../components/ui'
-import { pts, useAsync } from '../hooks'
+import { pts, useAsync, useWidth } from '../hooks'
 import { SCORING_LABEL, useLeague } from '../league'
 import { useOwners } from '../owners'
 
@@ -22,6 +22,9 @@ export default function Player() {
   const recent = d?.recent ?? []
   const last3 = recent.slice(-3)
   const avg3 = last3.length ? last3.reduce((s, g) => s + g.points, 0) / last3.length : null
+  // The charts draw at the width their card has (narrower on a phone).
+  const [rangeRef, rangeW] = useWidth()
+  const [gamesRef, gamesW] = useWidth()
 
   return (
     <div>
@@ -41,9 +44,9 @@ export default function Player() {
             eyebrow={<span className="flex items-center gap-2"><PositionBadge pos={head.position} /><span>{head.team}</span>
               {id && <OwnerTag owners={owners} playerId={id} long />}</span>}
             title={head.name ?? 'Player'} />
-          <div className="grid gap-5 lg:grid-cols-5">
-            <section className="card p-6 lg:col-span-3">
-              <div className="flex items-baseline justify-between">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
+            <section className="card p-5 sm:p-6 lg:col-span-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
                 <h2 className="font-semibold">Week {head.week} <span className="muted font-normal">vs {head.opponent}</span></h2>
                 <RangeKey />
               </div>
@@ -53,16 +56,20 @@ export default function Player() {
                 <StatTile label="Ceiling" value={pts(head.quantiles['0.90'])} sub="90th percentile" />
                 <StatTile label="Last 3" value={avg3 != null ? pts(avg3) : '–'} sub="avg points" />
               </div>
-              <div className="mt-6 overflow-x-auto">
-                <RangeAxis domain={domain} width={460} />
-                <RangeBar q={head.quantiles} mean={head.mean} domain={domain} width={460} label={`Week ${head.week}`} />
+              <div className="mt-6" ref={rangeRef}>
+                {rangeW > 0 && <>
+                  <RangeAxis domain={domain} width={Math.min(460, rangeW)} />
+                  <RangeBar q={head.quantiles} mean={head.mean} domain={domain} width={Math.min(460, rangeW)} label={`Week ${head.week}`} />
+                </>}
               </div>
               <p className="muted mt-2 text-xs">80% of simulated outcomes land between {pts(head.quantiles['0.10'])} and {pts(head.quantiles['0.90'])} points.</p>
             </section>
-            <section className="card p-6 lg:col-span-2">
+            <section className="card p-5 sm:p-6 lg:col-span-2">
               <h2 className="font-semibold">Recent games</h2>
               <p className="muted mb-3 text-xs">{SCORING_LABEL[scoring]} points, last {recent.length} games played</p>
-              {recent.length ? <div className="overflow-x-auto"><GamesChart games={recent} width={380} /></div> : <p className="muted text-sm">No games yet.</p>}
+              {recent.length
+                ? <div ref={gamesRef}>{gamesW > 0 && <GamesChart games={recent} width={Math.min(420, gamesW)} />}</div>
+                : <p className="muted text-sm">No games yet.</p>}
               <details className="mt-2 text-sm">
                 <summary className="muted cursor-pointer text-xs">Show as table</summary>
                 <table className="mt-2 w-full text-sm">
