@@ -214,3 +214,39 @@ function HeatCell({ p, x, w, h, team, seed }: { p: number; x: number; w: number;
     </g>
   )
 }
+
+// ---------------------------------------------------------------- win split
+
+/**
+ * Two-part 100% bar: share of simulations each player wins. Segments are separated by a
+ * 2px surface gap; names and values sit outside the bar in text ink (identity by the dot).
+ */
+export function WinSplit({ a, b }: {
+  a: { name: string; p: number; color: string }
+  b: { name: string; p: number; color: string }
+}) {
+  const tipA = useTipHandlers(<TipRow label={`${a.name} scores more`} value={pct(a.p, 1)} />)
+  const tipB = useTipHandlers(<TipRow label={`${b.name} scores more`} value={pct(b.p, 1)} />)
+  const wa = Math.max(0.5, Math.min(99.5, a.p * 100))
+  return (
+    <div>
+      <div className="mb-2 flex items-end justify-between gap-4 text-sm">
+        <span className="flex items-center gap-2">
+          <span className="h-2.5 w-2.5 rounded-full" style={{ background: a.color }} aria-hidden />
+          <span className="font-medium">{a.name}</span>
+          <span className="tabular text-lg font-bold">{pct(a.p)}</span>
+        </span>
+        <span className="flex items-center gap-2">
+          <span className="tabular text-lg font-bold">{pct(b.p)}</span>
+          <span className="font-medium">{b.name}</span>
+          <span className="h-2.5 w-2.5 rounded-full" style={{ background: b.color }} aria-hidden />
+        </span>
+      </div>
+      <div className="flex h-3 w-full gap-[2px]" role="img"
+        aria-label={`${a.name} outscores ${b.name} in ${pct(a.p, 1)} of simulations`}>
+        <div {...tipA} className="h-full rounded-l-full outline-none" style={{ width: `${wa}%`, background: a.color }} />
+        <div {...tipB} className="h-full flex-1 rounded-r-full outline-none" style={{ background: b.color }} />
+      </div>
+    </div>
+  )
+}
