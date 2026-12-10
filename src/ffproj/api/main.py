@@ -6,6 +6,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
+from ffproj.advisor import llm
 from ffproj.api import schemas
 from ffproj.api.service import NoProjections, Service, UnknownTeam
 from ffproj.config import get_settings
@@ -185,6 +186,26 @@ def advisor(team_id: str, svc: Service = Depends(get_service)):
     _league_or_503(svc)
     try:
         return svc.advice(team_id)
+    except UnknownTeam as e:
+        _not_found(e)
+    except NoProjections as e:
+        raise HTTPException(503, str(e)) from e
+
+
+@app.post("/advisor/chat", response_model=schemas.ChatResponse)
+def advisor_chat(req: schemas.ChatRequest, svc: Service = Depends(get_service)):
+    """Ask the Advisor a question. An LLM (Gemini by default) answers using the advisor's
+    own numbers via tool calls; it never makes up stats. At most two LLM calls per question.
+    429 when the LLM is rate limited, 503 when no key is configured."""
+    _league_or_503(svc)
+    try:
+        return svc.chat(req.team_id, req.message, [h.model_dump() for h in req.history])
+    except llm.LLMNotConfigured as e:
+        raise HTTPException(503, str(e)) from e
+    except llm.LLMBusy as e:
+        raise HTTPException(429, llm.BUSY_MESSAGE, headers={"Retry-After": "60"}) from e
+    except llm.LLMError as e:
+        raise HTTPException(502, f"The Advisor couldn't answer: {e}") from e
     except UnknownTeam as e:
         _not_found(e)
     except NoProjections as e:

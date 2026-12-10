@@ -1,5 +1,7 @@
 """Pydantic request/response models (these also drive the OpenAPI docs at /docs)."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -348,3 +350,26 @@ class AdvisorReport(BaseModel):
 class AdvisorTeams(BaseModel):
     default_team_id: str
     teams: list[TeamRef]
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    team_id: str
+    message: str = Field(min_length=1, max_length=1000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+
+
+class ToolUse(BaseModel):
+    name: str
+    args: dict
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    tools_used: list[ToolUse]
+    provider: str
+    model: str

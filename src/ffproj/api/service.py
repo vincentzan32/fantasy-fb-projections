@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pandas as pd
 from sqlalchemy import Engine, text
 
+from ffproj.advisor import chat, llm
 from ffproj.advisor.context import AdvisorContext, build_context
 from ffproj.advisor.report import advise
 from ffproj.config import get_settings
@@ -53,6 +54,7 @@ class Service:
         self._form: dict[int, pd.DataFrame] = {}
         self._advice: dict[tuple, dict] = {}
         self._advice_lock = threading.Lock()
+        self._provider: tuple[tuple, llm.Provider] | None = None
 
     # ------------------------------------------------------------------ basics
     def _scalar(self, sql: str, **params):
@@ -224,6 +226,20 @@ class Service:
                     self._advice.pop(next(iter(self._advice)))
                 self._advice[key] = report
             return self._advice[key]
+
+    def chat_provider(self) -> llm.Provider:
+        """The configured LLM provider (client reused across requests). Raises
+        llm.LLMNotConfigured when the provider's key is missing."""
+        st = get_settings()
+        key = (st.llm_provider, st.gemini_api_key, st.gemini_model, st.anthropic_api_key,
+               st.anthropic_model)
+        if self._provider is None or self._provider[0] != key:
+            self._provider = (key, llm.get_provider(st))
+        return self._provider[1]
+
+    def chat(self, team_id: str, message: str, history: list[dict]) -> dict:
+        provider = self.chat_provider()  # fails fast before any advisor work
+        return chat.answer(provider, chat.AdvisorTools(self, team_id), message, history)
 
     def _book_key_now(self):
         self.book()
