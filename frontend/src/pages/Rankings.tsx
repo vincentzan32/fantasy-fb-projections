@@ -5,6 +5,7 @@ import { RangeAxis, RangeBar, RangeKey } from '../components/charts'
 import { OwnerFilterSelect, OwnerTag } from '../components/owners'
 import { ErrorBox, Loading, PageTitle, PositionBadge, Segmented } from '../components/ui'
 import { pts, useAsync } from '../hooks'
+import { SCORING_ADJ, useLeague } from '../league'
 import { matchesOwner, useOwners, type OwnerFilter } from '../owners'
 
 const POSITIONS = ['ALL', 'QB', 'RB', 'WR', 'TE', 'K', 'DEF'] as const
@@ -16,6 +17,7 @@ export default function Rankings() {
   const [week, setWeek] = useState<number | undefined>()
   const [show, setShow] = useState<OwnerFilter>('all')
   const owners = useOwners().data
+  const { scoring } = useLeague()
   // Filtering by owner happens here, so fetch deeper when it's on: the top 150 overall
   // might hold only a handful of free agents.
   const limit = show === 'all' ? 150 : 500
@@ -37,7 +39,7 @@ export default function Rankings() {
       <PageTitle
         eyebrow={meta.data ? `${meta.data.season} season` : undefined}
         title={shownWeek ? `Week ${shownWeek} projections` : 'Weekly projections'}
-        sub="Projected full-PPR points with the range of likely outcomes. Hover a bar for details."
+        sub={`Projected ${SCORING_ADJ[scoring]} points with the range of likely outcomes. Hover a bar for details.`}
         actions={
           <>
             <Segmented label="Position" options={POSITIONS} value={pos} onChange={setPos} />
