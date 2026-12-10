@@ -79,3 +79,37 @@ def test_demo_league_is_valid_and_deterministic():
     assert all(t.wins + t.losses == 13 for t in a.teams)
     odds = playoff_odds(a, book, n_sims=500, seed=0)
     assert odds["playoff_prob"].sum() == pytest.approx(4)
+
+
+def test_sleeper_conversion():
+    from ffproj.ingest.league import league_from_sleeper
+
+    players = PLAYERS.assign(sleeper_id=["4984", "7547", "9509"])
+    league = {"name": "Sleeper Test", "season": "2026",
+              "settings": {"playoff_week_start": 15, "playoff_teams": 4},
+              "roster_positions": ["QB", "RB", "RB", "WR", "WR", "TE", "FLEX", "SUPER_FLEX",
+                                   "K", "DEF", "BN", "BN", "IR"],
+              "scoring_settings": {"rec": 0.5, "pass_td": 4.0}}
+    rosters = [
+        {"roster_id": 1, "owner_id": "u1", "players": ["4984", "7547", "DET", "1234"],
+         "reserve": ["7547"], "settings": {"wins": 9, "losses": 4, "ties": 0,
+                                           "fpts": 1500, "fpts_decimal": 25}},
+        {"roster_id": 2, "owner_id": "u2", "players": ["9509"], "reserve": None,
+         "settings": {"wins": 4, "losses": 9, "ties": 0, "fpts": 1200, "fpts_decimal": 5}},
+    ]
+    users = [{"user_id": "u1", "display_name": "vince", "metadata": {"team_name": "Alpha"}},
+             {"user_id": "u2", "display_name": "bob", "metadata": {}}]
+    matchups = {14: [{"roster_id": 1, "matchup_id": 1}, {"roster_id": 2, "matchup_id": 1}],
+                15: []}
+    lg, unmatched = league_from_sleeper(league, rosters, users, matchups, 14, players)
+
+    a, b = lg.team("1"), lg.team("2")
+    assert (a.name, b.name) == ("Alpha", "bob")  # team name, else display name
+    assert a.player_ids == ["g-qb", "g-wr"] and a.points_for == 1500.25
+    assert lg.unavailable_now == {"g-wr"}        # in an IR slot
+    assert unmatched == [{"team": "Alpha", "sleeper_id": "1234"}]  # "DET" defense ignored
+    assert [(m.week, m.team_a, m.team_b) for m in lg.schedule] == [(14, "1", "2")]
+    assert lg.slots == {"QB": 1, "RB": 2, "WR": 2, "TE": 1, "FLEX": 1, "SUPER_FLEX": 1,
+                        "K": 1, "DEF": 1}
+    assert lg.regular_season_weeks == 14 and lg.remaining_weeks == [14]
+    assert lg.notes == ["League scores rec=0.5 but projections assume 1.0"]

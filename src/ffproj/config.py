@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://ffproj:ffproj@localhost:5433/ffproj"
     test_database_url: str = "postgresql+psycopg://ffproj:ffproj@localhost:5433/ffproj_test"
 
-    league_platform: str = "espn"  # "espn" or "demo"
+    league_platform: str = "sleeper"  # "sleeper", "espn", or "demo"
     league_id: str = ""
     espn_s2: str = ""
     espn_swid: str = ""
