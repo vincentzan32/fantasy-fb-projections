@@ -7,7 +7,7 @@ default.
 ## Checklist
 
 - [x] Design (this doc)
-- [ ] Backend: every league endpoint takes `league=`; connect endpoints; scoring detection
+- [x] Backend: every league endpoint takes `league=`; connect endpoints; scoring detection
 - [ ] Per-format features, models and projections (full PPR, half PPR, standard)
 - [ ] Frontend: league switcher and connect dialog; every page league- and format-aware
 - [ ] Tests (unit, API, integration, e2e), docs, README
