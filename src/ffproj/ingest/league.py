@@ -101,6 +101,55 @@ def league_from_espn(espn, players: pd.DataFrame, season: int) -> tuple[League, 
     return league, unmatched
 
 
+def demo_league(book: dict, season: int, n_teams: int = 8, reg_weeks: int = 16,
+                playoff_teams: int = 4, seed: int = 7) -> League:
+    """A fake 8-team league for demos/screenshots (LEAGUE_PLATFORM=demo).
+
+    Teams snake-draft real players by projection; past results are random but seeded.
+    """
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    current = min(book)
+    pool = book[current].sort_values("mean", ascending=False)
+    need = {"QB": 2, "RB": 5, "WR": 5, "TE": 2}
+    rosters: list[list[str]] = [[] for _ in range(n_teams)]
+    counts = [dict.fromkeys(need, 0) for _ in range(n_teams)]
+    order = list(range(n_teams))
+    rnd = 0
+    while any(sum(c.values()) < sum(need.values()) for c in counts) and len(pool):
+        for t in (order if rnd % 2 == 0 else order[::-1]):
+            for pid, row in pool.iterrows():
+                if counts[t][row["position"]] < need[row["position"]]:
+                    rosters[t].append(pid)
+                    counts[t][row["position"]] += 1
+                    pool = pool.drop(pid)
+                    break
+        rnd += 1
+    names = ["Gridiron Gurus", "Fourth & Long", "Hail Mary Heroes", "Blitz Brigade",
+             "The Audibles", "End Zone Elite", "Pick Six Pack", "Red Zone Rebels"]
+    ids = [str(i + 1) for i in range(n_teams)]
+    schedule = []
+    for w in range(1, reg_weeks + 1):  # circle-method round robin, repeated
+        r = (w - 1) % (n_teams - 1)
+        rot = [ids[0]] + ids[1:][r:] + ids[1:][:r]
+        schedule += [Matchup(w, rot[i], rot[n_teams - 1 - i]) for i in range(n_teams // 2)]
+    played = current - 1
+    wins = dict.fromkeys(ids, 0)
+    pf = dict.fromkeys(ids, 0.0)
+    for m in schedule:
+        if m.week <= played:
+            sa, sb = rng.normal(115, 22), rng.normal(115, 22)
+            pf[m.team_a] += sa
+            pf[m.team_b] += sb
+            wins[m.team_a if sa > sb else m.team_b] += 1
+    teams = [Team(ids[i], names[i % len(names)], rosters[i], wins=wins[ids[i]],
+                  losses=played - wins[ids[i]], points_for=round(pf[ids[i]], 1))
+             for i in range(n_teams)]
+    return League(name="Demo League", season=season, current_week=current,
+                  regular_season_weeks=max(reg_weeks, current), playoff_teams=playoff_teams,
+                  teams=teams, schedule=schedule)
+
+
 _cache: dict = {}
 
 

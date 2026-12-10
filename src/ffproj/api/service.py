@@ -6,7 +6,8 @@ import threading
 import pandas as pd
 from sqlalchemy import Engine, text
 
-from ffproj.ingest.league import fetch_league
+from ffproj.config import get_settings
+from ffproj.ingest.league import demo_league, fetch_league
 from ffproj.models.predict import load_book
 from ffproj.simulate.engine import QCOLS
 
@@ -95,5 +96,9 @@ class Service:
 
     # ------------------------------------------------------------------ league
     def league(self):
-        season, _ = self.book()
+        season, book = self.book()
+        if get_settings().league_platform == "demo":
+            if not book:
+                raise RuntimeError("no projections stored yet")
+            return demo_league(book, season), []
         return fetch_league(self.players(), season=season)

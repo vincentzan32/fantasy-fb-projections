@@ -52,7 +52,8 @@ def meta(svc: Service = Depends(get_service)):
     season, weeks, version, updated = svc.projection_status()
     return {"season": season or 0, "next_week": min(weeks) if weeks else 0,
             "model_version": version, "projections_updated": updated,
-            "league_configured": bool(get_settings().league_id)}
+            "league_configured": bool(get_settings().league_id)
+            or get_settings().league_platform == "demo"}
 
 
 @app.get("/players/search", response_model=list[schemas.PlayerHit])
