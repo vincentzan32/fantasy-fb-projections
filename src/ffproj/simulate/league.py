@@ -46,6 +46,8 @@ class League:
     schedule: list[Matchup]         # full regular-season schedule (past weeks are ignored)
     slots: dict = field(default_factory=lambda: dict(DEFAULT_SLOTS))
     tiebreaker: str = "points_for"  # "points_for" or "head_to_head"
+    # Players ruled out (OUT / IR) for the current week only; later weeks assume they play.
+    unavailable_now: set = field(default_factory=set)
 
     def team(self, team_id: str) -> Team:
         return next(t for t in self.teams if t.team_id == team_id)
