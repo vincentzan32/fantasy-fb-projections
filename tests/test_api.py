@@ -67,6 +67,38 @@ def test_search(client):
     assert {h["player_id"] for h in hits} == {"T3-QB", "T3-RB", "T3-WR", "T3-TE"}
 
 
+@pytest.mark.parametrize("q,expected", [
+    ("jamarr", "T0-WR"),          # apostrophe ignored
+    ("JA'MARR CHASE", "T0-WR"),   # case ignored
+    ("marr cha", "T0-WR"),        # partial words, any order
+    ("chase ja", "T0-WR"),
+    ("amonra", "T1-WR"),          # hyphen ignored
+    ("st brown", "T1-WR"),        # period ignored
+    ("brown amon", "T1-WR"),
+    ("jc", "T0-WR"),              # initials
+    ("arsb", "T1-WR"),
+])
+def test_search_is_forgiving(q, expected):
+    svc = FakeService()
+    for df in svc._b.values():
+        df.loc["T0-WR", "player_name"] = "Ja'Marr Chase"
+        df.loc["T1-WR", "player_name"] = "Amon-Ra St. Brown"
+    assert [h["player_id"] for h in svc.search(q)] == [expected]
+
+
+def test_search_week_filter_and_team_token():
+    svc = FakeService()
+    svc._b[14] = svc._b[14].drop(index="T3-WR")      # T3-WR has no week-14 game
+    assert "T3-WR" not in {h["player_id"] for h in svc.search("t3", week=14)}
+    assert "T3-WR" in {h["player_id"] for h in svc.search("t3", week=13)}
+    # "aaa" is every player's team in the fake book; "wr" narrows to receivers
+    assert {h["position"] for h in svc.search("aaa wr")} == {"WR"}
+    # a position word filters only: "wr" must not match a TE named Wright
+    for df in svc._b.values():
+        df.loc["T2-TE", "player_name"] = "Brock Wright"
+    assert "T2-TE" not in {h["player_id"] for h in svc.search("wr")}
+
+
 def test_startsit(client):
     r = client.get("/startsit", params={"a": "T3-WR", "b": "T0-WR", "n_sims": 2000}).json()
     assert r["p_a"] > 0.5 and r["p_a"] + r["p_b"] == pytest.approx(1.0)
