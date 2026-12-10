@@ -163,6 +163,38 @@ def test_best_lineup_is_legal():
         assert set(ids) <= set(ctx.active_roster(t.team_id))
 
 
+def test_start_sit_never_pairs_incompatible_positions():
+    """Regression: the TE is on bye with no backup, and an RB enters through a FLEX
+    reshuffle (the FLEX WR moves into a WR slot, the weak WR leaves). The RB used to be
+    shown replacing the TE, the cheapest leftover starter, with a +14 'gain'."""
+    current = ["a_qb", "a_rb1", "a_rb2", "a_wr3", "a_wr1", "a_te", "a_wr2"]  # WR2 in FLEX
+    book = make_book()
+    book[3] = book[3].drop("a_te")  # a_te doesn't play in week 3
+    ctx = make_ctx(starters={"T0": current}, book=book)
+    ev = Evaluator(ctx.league, ctx.book, ctx.n_sims, ctx.seed)
+    r = lineup.start_sit(ctx, ev)
+    assert [(s["start"]["player_id"], s["bench"]["player_id"]) for s in r["swaps"]] == \
+        [("a_rb3", "a_wr3")]
+    assert r["swaps"][0]["gain"] == pytest.approx(10.0)
+    assert r["projected_best"] - r["projected_current"] == pytest.approx(10.0)
+    assert any("a_te" in a and "won't play" in a for a in r["alerts"])
+    assert any("enough healthy players" in a for a in r["alerts"])
+
+
+def test_pair_swaps_rules():
+    flex = {"FLEX"}
+    outs = [("K", "k1", "K", 0.0), ("WR", "w1", "WR", 4.0), ("TE", "t1", "TE", 6.0)]
+    # Same position beats a merely compatible one; never an RB for a kicker.
+    assert lineup.pair_swaps([("w2", "WR"), ("r1", "RB")], outs, flex) == [
+        ("w2", outs[1]), ("r1", outs[2])]
+    assert lineup.pair_swaps([("r1", "RB")], [outs[0]], flex) == []
+    # Without a FLEX slot an RB can't replace a WR.
+    assert lineup.pair_swaps([("r1", "RB")], [outs[1]], set()) == []
+    # An empty slot takes anyone eligible for it.
+    assert lineup.pair_swaps([("k2", "K")], [("K", None, None, -1.0)], flex) == [
+        ("k2", ("K", None, None, -1.0))]
+
+
 def test_start_sit_flags_a_starter_who_wont_play():
     current = ["a_qb", "a_rb1", "a_rb2", "a_wr1", "a_wr2", "a_te", "a_inj"]
     ctx = make_ctx(starters={"T0": current})

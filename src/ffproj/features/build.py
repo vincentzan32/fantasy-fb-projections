@@ -10,30 +10,50 @@ How leakage is prevented
 
 Training rows and inference rows (an upcoming week nobody has played yet) go through the
 exact same function, so features can't drift between training and serving.
+
+Scoring formats
+---------------
+Everything point-based (the label, rolling points, points allowed by the opponent, last
+season's PPG) is in one scoring format, chosen in `prepare_history(fmt=...)`: full PPR,
+half PPR or standard. Each format gets its own feature table and models.
 """
 
 import numpy as np
 import pandas as pd
 
-from ffproj.config import ALL_POSITIONS
+from ffproj.config import ALL_POSITIONS, DEFAULT_FORMAT, SCORING_FORMATS
 
 # Per-game stats we roll. td_total and offense_pct are derived in `prepare_history`.
 ROLL_STATS = [
-    "fantasy_points_ppr", "targets", "receptions", "carries", "rushing_yards",
+    "fantasy_points", "targets", "receptions", "carries", "rushing_yards",
     "receiving_yards", "passing_yards", "attempts", "passing_tds", "td_total",
     "target_share", "air_yards_share", "wopr", "offense_pct",
 ]
 WINDOWS = (3, 5)
-TARGET = "fantasy_points_ppr"
+TARGET = "fantasy_points"  # in the format prepare_history was given
 
 # Week ordinal: sortable across seasons (2024 wk 18 < 2025 wk 1).
 def _t(season, week):
     return season * 100 + week
 
 
-def prepare_history(player_weeks: pd.DataFrame, snaps: pd.DataFrame) -> pd.DataFrame:
-    """Regular-season box scores with snap share attached, sorted for rolling."""
+def points_in_format(player_weeks: pd.DataFrame, fmt: str = DEFAULT_FORMAT) -> pd.Series:
+    """Fantasy points in a scoring format, from the stored full-PPR points.
+
+    The formats differ only in points per reception (1 / 0.5 / 0), so half PPR is full PPR
+    minus half a point per catch. Kickers and defenses have no receptions: same in all.
+    """
+    per_catch_off = 1.0 - SCORING_FORMATS[fmt]
+    rec = player_weeks["receptions"].fillna(0) if "receptions" in player_weeks else 0.0
+    return player_weeks["fantasy_points_ppr"] - per_catch_off * rec
+
+
+def prepare_history(player_weeks: pd.DataFrame, snaps: pd.DataFrame,
+                    fmt: str = DEFAULT_FORMAT) -> pd.DataFrame:
+    """Regular-season box scores with snap share attached, sorted for rolling.
+    `fantasy_points` (the label and every points feature) is in scoring format `fmt`."""
     h = player_weeks[player_weeks["season_type"] == "REG"].copy()
+    h["fantasy_points"] = points_in_format(h, fmt)
     h = h.merge(snaps[["player_id", "game_id", "offense_pct"]],
                 on=["player_id", "game_id"], how="left")
     h["td_total"] = h[["passing_tds", "rushing_tds", "receiving_tds"]].fillna(0).sum(axis=1)
@@ -235,7 +255,7 @@ def special_feature_columns(df: pd.DataFrame) -> list[str]:
     the position, and the game environment (Vegas totals drive both kicker volume and
     points allowed).
     """
-    cols = [f"{w}_fantasy_points_ppr" for w in ("roll3", "roll5", "std")]
+    cols = [f"{w}_fantasy_points" for w in ("roll3", "roll5", "std")]
     cols += ["roll8_fp_std", "roll5_fp_max", "def_roll5_pts_allowed", "def_std_pts_allowed",
              "prev_season_ppg", "prev_season_games", "games_season", "games_career",
              "weeks_since_last_game", "is_home", "team_spread", "total_line",

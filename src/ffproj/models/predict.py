@@ -1,11 +1,17 @@
-"""Generate projections for an upcoming week with the production model and store them."""
+"""Generate projections for an upcoming week with the production model and store them.
+
+There is one offense model per scoring format (full PPR, half PPR, standard) in
+model_artifacts/current/<format>/, and one kicker/defense model shared by all formats in
+current/special/ (their scoring has no receptions, so it's the same in every format).
+Projections are stored per format.
+"""
 
 import json
 
 import pandas as pd
 from sqlalchemy import Engine, text
 
-from ffproj.config import PROJECT_ROOT
+from ffproj.config import DEFAULT_FORMAT, PROJECT_ROOT, SCORING_FORMATS
 from ffproj.db.models import Projection
 from ffproj.db.upsert import upsert_df
 from ffproj.features.build import build_features, inference_targets
@@ -37,11 +43,16 @@ class ProductionModel:
         return pd.concat(parts).sort_index()
 
 
-def load_production_model() -> tuple[ProductionModel, str]:
+def available_formats(root=PRODUCTION_DIR) -> list[str]:
+    """Scoring formats that have a trained offense model."""
+    return [f for f in SCORING_FORMATS if (root / f / "meta.json").exists()]
+
+
+def load_production_model(fmt: str = DEFAULT_FORMAT) -> tuple[ProductionModel, str]:
     version = json.loads((PRODUCTION_DIR / "version.json").read_text())["model_version"]
     special_dir = PRODUCTION_DIR / "special"
     special = ModelSet.load(special_dir) if (special_dir / "meta.json").exists() else None
-    return ProductionModel(ModelSet.load(PRODUCTION_DIR), special), version
+    return ProductionModel(ModelSet.load(PRODUCTION_DIR / fmt), special), version
 
 
 def next_week(games: pd.DataFrame) -> tuple[int, int]:
@@ -55,13 +66,14 @@ def next_week(games: pd.DataFrame) -> tuple[int, int]:
     return int(first["season"]), int(first["week"])
 
 
-def project_week(tables: Tables, season: int, week: int,
-                 model: ProductionModel) -> pd.DataFrame:
-    """Projection rows (mean + quantiles) for every active player with a game that week.
+def project_week(tables: Tables, season: int, week: int, model: ProductionModel,
+                 fmt: str = DEFAULT_FORMAT) -> pd.DataFrame:
+    """Projection rows (mean + quantiles) for every active player with a game that week,
+    in scoring format `fmt` (the model must be that format's).
 
     Only games before (season, week) feed the features, so this also works for past weeks.
     """
-    history = tables.history
+    history = tables.history_for(fmt)
     targets = inference_targets(season, week, tables.roster_weeks, tables.games,
                                 tables.players)
     feats = build_features(targets, history, tables.games, tables.players)
@@ -74,8 +86,8 @@ def project_week(tables: Tables, season: int, week: int,
     return pd.concat([out, preds], axis=1)
 
 
-def project_weeks(tables: Tables, season: int, weeks: list[int],
-                  model: ProductionModel) -> dict[int, pd.DataFrame]:
+def project_weeks(tables: Tables, season: int, weeks: list[int], model: ProductionModel,
+                  fmt: str = DEFAULT_FORMAT) -> dict[int, pd.DataFrame]:
     """Rest-of-season "book" for the simulator: {week: projections indexed by player_id}.
 
     Every week uses form as of the first week in `weeks` (what we actually know today),
@@ -89,8 +101,8 @@ def project_weeks(tables: Tables, season: int, weeks: list[int],
         if targets.empty:
             book[w] = pd.DataFrame(columns=["position", "mean"])
             continue
-        feats = build_features(targets, tables.history, tables.games, tables.players,
-                               asof=asof)
+        feats = build_features(targets, tables.history_for(fmt), tables.games,
+                               tables.players, asof=asof)
         preds = model.predict(feats)
         feats = feats.loc[preds.index]
         df = pd.concat([feats[["player_id", "player_name", "team", "opponent"]],
@@ -100,8 +112,9 @@ def project_weeks(tables: Tables, season: int, weeks: list[int],
 
 
 def save_projections(engine: Engine, book: dict[int, pd.DataFrame], season: int,
-                     version: str) -> int:
-    """Store a projection book. Replaces any older model's rows for the same weeks."""
+                     version: str, scoring: str = DEFAULT_FORMAT) -> int:
+    """Store a projection book in one scoring format. Replaces any older model's rows for the
+    same weeks and format."""
     frames = []
     for week, proj in book.items():
         if proj.empty:
@@ -111,6 +124,7 @@ def save_projections(engine: Engine, book: dict[int, pd.DataFrame], season: int,
             "player_id": proj.index, "season": season, "week": week,
             "position": proj["position"].to_numpy(), "team": proj["team"].to_numpy(),
             "opponent": proj["opponent"].to_numpy(), "model_version": version,
+            "scoring": scoring,
             "mean": proj["mean"].round(3).to_numpy(),
             "quantiles": [{c[1:]: round(float(v), 3) for c, v in zip(qcols, row, strict=True)}
                           for row in proj[qcols].to_numpy()],
@@ -119,34 +133,40 @@ def save_projections(engine: Engine, book: dict[int, pd.DataFrame], season: int,
         return 0
     rows = pd.concat(frames, ignore_index=True)
     with engine.begin() as conn:
-        conn.execute(text("delete from projections where season = :s and week = any(:w)"),
-                     {"s": season, "w": [int(w) for w in book]})
+        conn.execute(text("delete from projections where season = :s and week = any(:w) "
+                          "and scoring = :f"),
+                     {"s": season, "w": [int(w) for w in book], "f": scoring})
     return upsert_df(engine, Projection.__table__, rows,
-                     ["player_id", "season", "week", "model_version"])
+                     ["player_id", "season", "week", "scoring", "model_version"])
 
 
 def run(engine: Engine, season: int | None = None, weeks: list[int] | None = None,
-        last_week: int = 18) -> dict[int, pd.DataFrame]:
-    """Project every remaining regular-season week (default) and store the results."""
+        last_week: int = 18, formats: list[str] | None = None
+        ) -> dict[str, dict[int, pd.DataFrame]]:
+    """Project every remaining regular-season week (default) in every scoring format that
+    has a model, and store the results. Returns {format: book}."""
     tables = load_tables(engine)
     if season is None or weeks is None:
         season, first = next_week(tables.games)
         weeks = list(range(first, last_week + 1))
-    model, version = load_production_model()
-    book = project_weeks(tables, season, weeks, model)
-    save_projections(engine, book, season, version)
-    return book
+    books = {}
+    for fmt in formats or available_formats():
+        model, version = load_production_model(fmt)
+        books[fmt] = project_weeks(tables, season, weeks, model, fmt)
+        save_projections(engine, books[fmt], season, version, fmt)
+    return books
 
 
-def load_book(engine: Engine, season: int, weeks: list[int]) -> dict[int, pd.DataFrame]:
-    """Read stored projections back into the simulator's book format."""
+def load_book(engine: Engine, season: int, weeks: list[int],
+              scoring: str = DEFAULT_FORMAT) -> dict[int, pd.DataFrame]:
+    """Read stored projections (one scoring format) back into the simulator's book format."""
     with engine.connect() as conn:
         df = pd.read_sql(text(
             "select p.player_id, p.week, p.position, p.team, p.opponent, p.mean, p.quantiles, "
             "pl.name as player_name from projections p "
             "left join players pl on pl.gsis_id = p.player_id "
-            "where p.season = :s and p.week = any(:w)"), conn,
-            params={"s": season, "w": [int(w) for w in weeks]})
+            "where p.season = :s and p.week = any(:w) and p.scoring = :f"), conn,
+            params={"s": season, "w": [int(w) for w in weeks], "f": scoring})
     q = pd.DataFrame(df["quantiles"].tolist(), index=df.index)
     q.columns = [f"q{float(c):.2f}" for c in q.columns]
     df = pd.concat([df.drop(columns="quantiles"), q], axis=1)

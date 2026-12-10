@@ -83,10 +83,14 @@ def test_every_team_playing_is_projected(engine, next_week):
     """Each team with a game in a projected week has a defense, a kicker and a full set of
     offensive starters (catches whole teams going missing, e.g. after a bye)."""
     season, first = next_week
-    proj = q(engine, "select week, team, position from projections where season = :s",
+    proj = q(engine, "select week, team, position, scoring from projections where season = :s",
              s=season)
     games = q(engine, "select week, home_team, away_team from games where season = :s "
                       "and game_type = 'REG' and week >= :w", s=season, w=first)
+    # Every scoring format covers exactly the same player-weeks.
+    counts = proj.groupby("scoring").size()
+    assert counts.nunique() == 1, counts.to_dict()
+    proj = proj[proj.scoring == "ppr"]
     for week, g in games.groupby("week"):
         playing = set(g.home_team) | set(g.away_team)
         wk = proj[proj.week == week]
@@ -100,7 +104,7 @@ def test_every_team_playing_is_projected(engine, next_week):
 
 
 def test_projection_quantiles_are_ordered_and_sane(engine):
-    df = q(engine, "select position, mean, quantiles from projections")
+    df = q(engine, "select position, mean, quantiles from projections")  # every format
     qs = pd.DataFrame(df["quantiles"].tolist())
     qs = qs[sorted(qs.columns, key=float)].to_numpy()
     assert (np.diff(qs, axis=1) >= -1e-9).all()
@@ -109,6 +113,21 @@ def test_projection_quantiles_are_ordered_and_sane(engine):
 
 
 # ----------------------------------------------------------------------------- models
+
+def test_fewer_points_per_catch_means_lower_projections(engine, next_week):
+    """Half PPR sits below full PPR for pass catchers (by roughly half a point per catch),
+    standard lower still; kickers and defenses are identical in every format."""
+    season, week = next_week
+    df = q(engine, "select player_id, position, scoring, mean from projections "
+                   "where season = :s and week = :w", s=season, w=week)
+    wide = df.pivot_table(index=["player_id", "position"], columns="scoring", values="mean")
+    wide = wide.reset_index()
+    special = wide[wide.position.isin(["K", "DEF"])]
+    assert (special["ppr"] == special["half"]).all() and (special["ppr"] == special["std"]).all()
+    wr = wide[(wide.position == "WR") & (wide["ppr"] > 10)]
+    assert len(wr) > 20
+    assert ((wr["half"] < wr["ppr"]) & (wr["std"] < wr["half"])).mean() > 0.95
+
 
 def test_production_models_predict_on_real_features(engine, next_week):
     from ffproj.features.build import build_features, inference_targets
@@ -243,6 +262,20 @@ def test_migrations_round_trip():
                 "select column_name from information_schema.columns "
                 "where table_name = 'player_weeks'"))}
         assert {"fg_made_50_59", "def_points_allowed"} <= cols
+        # Projections are keyed per scoring format, so one player-week has a row per format.
+        row = {"p": "X", "s": 2026, "w": 14, "q": "{}"}
+        with eng.begin() as conn:
+            for fmt in ("ppr", "half"):
+                conn.execute(text(
+                    "insert into projections (player_id, season, week, position, "
+                    "model_version, scoring, mean, quantiles) "
+                    "values (:p, :s, :w, 'WR', 'v1', :f, 1, cast(:q as json))"), {**row, "f": fmt})
+            assert conn.execute(text(
+                "select count(*) from projections where scoring = 'ppr'")).scalar() == 1
+        with pytest.raises(Exception, match="unique|duplicate"), eng.begin() as conn:
+            conn.execute(text(
+                "insert into projections (player_id, season, week, position, model_version, "
+                "mean, quantiles) values (:p, :s, :w, 'WR', 'v1', 1, cast(:q as json))"), row)
     finally:
         with eng.begin() as conn:
             conn.execute(text("drop schema public cascade; create schema public"))

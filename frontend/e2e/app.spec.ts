@@ -36,10 +36,11 @@ test('projections page lists players and filters by every position', async ({ pa
     const tab = page.getByRole('tab', { name: pos, exact: true })
     await tab.click()
     await expect(tab).toHaveAttribute('aria-selected', 'true')
-    await expect(rows(page).first()).toBeVisible()
-    const badges = await rows(page).locator('td span.rounded-md').allTextContents()
-    expect(badges.length).toBeGreaterThan(5)
-    expect(new Set(badges.map((b) => b.trim()))).toEqual(new Set([pos]))
+    // The previous position's rows stay up until the new ones arrive, so poll.
+    const badges = rows(page).locator('td span.rounded-md')
+    await expect.poll(async () => new Set((await badges.allTextContents()).map((b) => b.trim())))
+      .toEqual(new Set([pos]))
+    expect(await badges.count()).toBeGreaterThan(5)
   }
   // Defenses are named "<Team> D/ST"; every team playing this week has one.
   const names = await rows(page).locator('td .font-semibold').allTextContents()
@@ -137,4 +138,26 @@ test('unknown routes and players fail gracefully', async ({ page }) => {
   await page.goto('/player/not-a-player')
   await expect(page.locator('body')).not.toBeEmpty()
   await expect(page.getByRole('navigation').first()).toBeVisible()
+})
+
+test('leaderboard shows who rosters each player and filters by owner', async ({ page }) => {
+  await page.goto('/')
+  const tags = rows(page).getByTestId('owner-tag')
+  await expect(tags.first()).toBeVisible()
+  expect(await tags.count()).toBe(await rows(page).count()) // every row is labelled
+
+  const show = page.getByRole('combobox', { name: 'Show players' })
+  await show.selectOption('available')
+  await expect(rows(page).first()).toBeVisible()
+  await expect.poll(async () => new Set(await tags.allTextContents())).toEqual(new Set(['FA']))
+
+  await show.selectOption('mine')
+  await expect.poll(async () => new Set(await tags.allTextContents())).toEqual(new Set(['You']))
+
+  // The player page says who owns the player too.
+  const first = rows(page).first().getByRole('link')
+  const name = (await first.textContent())!.trim()
+  await first.click()
+  await expect(page.getByRole('heading', { name })).toBeVisible()
+  await expect(page.getByTestId('owner-tag')).toHaveText('Your team')
 })

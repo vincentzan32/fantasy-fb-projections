@@ -72,7 +72,7 @@ export function ErrorBox({ error }: { error: Error }) {
         <strong>{notConfigured ? 'League not connected' : 'Something went wrong'}</strong>
         <p className="muted mt-1">{error.message}</p>
         {notConfigured && (
-          <p className="muted mt-1">Set LEAGUE_PLATFORM and LEAGUE_ID on the API server (see README).</p>
+          <p className="muted mt-1">Connect your league with the league button at the top of the page.</p>
         )}
       </div>
     </div>

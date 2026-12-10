@@ -44,7 +44,7 @@ def test_calibrate_hits_target_coverage_on_holdout(frames):
     calibrate(ms, valid)
     p = ms.predict(valid)
     for q in (0.10, 0.50, 0.90):
-        share = np.mean(valid["fantasy_points_ppr"] <= p[f"q{q:.2f}"])
+        share = np.mean(valid["fantasy_points"] <= p[f"q{q:.2f}"])
         assert share == pytest.approx(q, abs=0.03)
 
 
@@ -53,7 +53,7 @@ def test_metrics():
     assert pinball_loss([10], [12], 0.9) == pytest.approx(0.1 * 2)
     assert coverage([1, 5, 9], [0, 0, 0], [6, 6, 6]) == pytest.approx(2 / 3)
     df = pd.DataFrame({"season": 2025, "week": 1, "position": ["WR"] * 6,
-                       "pred": [1, 2, 3, 4, 5, 6], "fantasy_points_ppr": [2, 4, 6, 8, 10, 12],
+                       "pred": [1, 2, 3, 4, 5, 6], "fantasy_points": [2, 4, 6, 8, 10, 12],
                        "pred_season_avg": [6, 5, 4, 3, 2, 1]})
     assert weekly_spearman(df, "pred") == pytest.approx(1.0)
     assert relevant_mask(df).sum() == 6  # fewer than 48 WRs -> all relevant

@@ -22,10 +22,13 @@ class FakeService(Service):
             df["team"], df["opponent"] = "AAA", "BBB"
             self._b[w] = df
 
-    def projection_status(self):
+    def projection_status(self, scoring="ppr"):
         return 2026, sorted(self._b), "test-model", "2026-12-09"
 
-    def book(self):
+    def scoring_formats(self):
+        return ["ppr"]
+
+    def book(self, scoring=None):
         return 2026, self._b
 
     def players(self):
@@ -33,16 +36,16 @@ class FakeService(Service):
         return pd.DataFrame({"gsis_id": ids, "name": ids,
                              "position": [i.split("-")[1] for i in ids]})
 
-    def recent_games(self, player_id, n=8):
+    def recent_games(self, player_id, n=8, scoring=None):
         return [{"season": 2026, "week": 12, "opponent": "CCC", "points": 14.2}]
 
-    def league(self):
+    def league(self, key=None):
         return self.league_obj, []
 
     def directory(self):
         return None
 
-    def form(self, season):
+    def form(self, season, scoring=None):
         return pd.DataFrame(columns=["player_id", "season", "games", "ppg", "last_week"])
 
 
@@ -130,6 +133,16 @@ def test_league_odds_and_trade(client):
     assert bad.status_code == 400
 
 
+def test_league_owners_maps_every_rostered_player(advisor_client):
+    r = advisor_client.get("/league/owners").json()
+    assert r["my_team_id"] == "T2"  # MY_TEAM, matched on the manager's name
+    assert {t["team_id"] for t in r["teams"]} == {"T0", "T1", "T2", "T3"}
+    lg = AdvisorFakeService().league()[0]
+    for t in lg.teams:
+        assert all(r["owners"][p] == t.team_id for p in t.player_ids)  # IR players too
+    assert ta.INJURED_FA[0] not in r["owners"]  # free agents are absent
+
+
 # ----------------------------------------------------------------- advisor
 class AdvisorFakeService(Service):
     """The advisor unit tests' 4-team league (bench, IR slot, free agents, an injured
@@ -141,23 +154,24 @@ class AdvisorFakeService(Service):
         self.lg = ta.make_league(starters={"T0": current})
         self.b = ta.make_book()
 
-    def projection_status(self):
+    def projection_status(self, scoring="ppr"):
         return 2026, sorted(self.b), "test-model", "2026-12-09"
 
-    def book(self):
-        self._book_key = (2026, tuple(sorted(self.b)), "test-model", "2026-12-09")
+    def book(self, scoring=None):
+        self._book_keys[scoring or "ppr"] = (2026, tuple(sorted(self.b)), "test-model",
+                                             "2026-12-09")
         return 2026, self.b
 
     def players(self):
         return ta.players_table()
 
-    def league(self):
+    def league(self, key=None):
         return self.lg, []
 
     def directory(self):
         return ta.directory({"a_inj": "IR", ta.INJURED_FA[0]: "IR"})
 
-    def form(self, season):
+    def form(self, season, scoring=None):
         return ta.form_table()
 
 
@@ -199,8 +213,7 @@ def test_advisor_unknown_team_is_404(advisor_client):
 
 def test_advisor_without_projections_is_503(monkeypatch):
     class Empty(AdvisorFakeService):
-        def book(self):
-            self._book_key = None
+        def book(self, scoring=None):
             return None, {}
 
     app.dependency_overrides[get_service] = Empty
@@ -229,3 +242,192 @@ def test_advisor_cache_reuses_reports():
         assert svc.advice("T0") is not first
     finally:
         get_settings().advisor_sims = old
+
+
+# ----------------------------------------------------------------- any league
+class MultiLeagueService(AdvisorFakeService):
+    """Serves the fake league under any valid key and fails the way real platforms do."""
+
+    def __init__(self):
+        super().__init__()
+        self.keys: list = []
+
+    def league(self, key=None):
+        from ffproj.ingest.league import LeagueNotFound, LeaguePrivate, parse_league_key
+        self.keys.append(key)
+        if key is None:
+            return self.lg, []
+        platform, league_id = parse_league_key(key)  # BadLeagueKey -> 400
+        if league_id == "403":
+            raise LeaguePrivate("ESPN league 403 is private.")
+        if league_id == "404":
+            raise LeagueNotFound("No Sleeper league with ID 404.")
+        import copy
+        lg = copy.deepcopy(self.lg)
+        lg.key, lg.scoring_format = f"{platform}:{league_id}", "half"
+        return lg, []
+
+
+@pytest.fixture
+def multi(monkeypatch):
+    monkeypatch.setattr(get_settings(), "advisor_sims", 1000)
+    monkeypatch.setattr(get_settings(), "my_team", "OWNER2")
+    svc = MultiLeagueService()
+    app.dependency_overrides[get_service] = lambda: svc
+    yield TestClient(app), svc
+    app.dependency_overrides.clear()
+
+
+def test_league_param_reaches_every_league_endpoint(multi):
+    client, svc = multi
+    q = {"league": "sleeper:42"}
+    info = client.get("/league", params=q).json()
+    assert info["key"] == "sleeper:42" and info["platform"] == "sleeper"
+    assert (info["scoring_format"], info["scoring_label"]) == ("half", "half PPR")
+    assert {t["owner"] for t in info["teams"]} >= {"owner2"}
+    own = client.get("/league/owners", params=q).json()
+    assert (own["key"], own["platform"], own["scoring_format"]) == ("sleeper:42", "sleeper",
+                                                                    "half")
+    # MY_TEAM only applies to the site's own league; elsewhere the UI remembers your team.
+    assert own["my_team_id"] == "T0"
+    assert client.get("/advisor/teams", params=q).json()["default_team_id"] == "T0"
+    assert client.get("/advisor/teams").json()["default_team_id"] == "T2"
+    assert client.get("/league/playoff-odds", params={**q, "n_sims": 500}).status_code == 200
+    trade = client.post("/trade/evaluate", json={
+        "league": "sleeper:42", "team_a": "T0", "team_b": "T1", "a_gives": ["a_wr1"],
+        "b_gives": ["b_wr1"], "n_sims": 500})
+    assert trade.status_code == 200
+    rep = client.get("/advisor/T0", params=q)
+    assert rep.status_code == 200 and rep.json()["scoring_format"] == "half"
+    assert client.get("/advisor/T0").json()["scoring_format"] == "ppr"
+    assert svc.keys.count("sleeper:42") >= 7
+
+
+@pytest.mark.parametrize("key,status", [("yahoo:1", 400), ("sleeper:abc", 400),
+                                        ("espn:403", 403), ("sleeper:404", 404)])
+def test_league_errors_map_to_statuses(multi, key, status):
+    client, _ = multi
+    for r in (client.get("/league", params={"league": key}),
+              client.get("/advisor/T0", params={"league": key}),
+              client.post("/advisor/chat", json={"league": key, "team_id": "T0",
+                                                 "message": "hi"})):
+        assert r.status_code == status, r.text
+        assert r.json()["detail"]
+
+
+def test_league_key_length_is_capped(multi):
+    client, _ = multi
+    assert client.get("/league", params={"league": "sleeper:" + "1" * 40}).status_code == 422
+
+
+def test_advice_is_cached_per_league():
+    svc = MultiLeagueService()
+    get_settings().advisor_sims, old = 1000, get_settings().advisor_sims
+    try:
+        mine = svc.advice("T0")
+        other = svc.advice("T0", "espn:7")
+        assert other is not mine and svc.advice("T0", "espn:7") is other
+    finally:
+        get_settings().advisor_sims = old
+
+
+def test_service_demo_league_by_key(monkeypatch):
+    from tests.test_simulate import _proj
+    rows = [_proj(20 - i * 0.1, pos=pos).rename(f"{pos}{i}")
+            for pos in ("QB", "RB", "WR", "TE", "K", "DEF") for i in range(40)]
+    book = {w: pd.DataFrame(rows) for w in (14, 15)}
+
+    class Demo(Service):
+        def book(self, scoring=None):
+            self._book_keys["ppr"] = ("batch-1",)
+            return 2026, book
+
+    svc = Demo(None)
+    lg, unmatched = svc.league("demo")
+    assert lg.key == "demo" and len(lg.teams) == 8 and unmatched == []
+    assert svc.league("demo")[0] is lg  # drafted once per projection batch
+    monkeypatch.setattr(get_settings(), "league_platform", "sleeper")
+    monkeypatch.setattr(get_settings(), "league_id", "")
+    with pytest.raises(RuntimeError, match="connect a league"):
+        Demo(None).league()
+
+
+def test_connect_sleeper(monkeypatch):
+    import httpx
+
+    def handler(request):
+        path = request.url.path
+        if path == "/v1/user/vz_test":
+            return httpx.Response(200, json={"user_id": "77", "display_name": "VZ"})
+        if path == "/v1/user/ghost":
+            return httpx.Response(200, content=b"null")  # Sleeper: null = no such user
+        if path == "/v1/state/nfl":
+            return httpx.Response(200, json={"season": "2026", "league_season": "2026"})
+        if path == "/v1/user/77/leagues/nfl/2026":
+            return httpx.Response(200, json=[
+                {"league_id": "111", "name": "Home", "season": "2026", "total_rosters": 8,
+                 "status": "in_season", "scoring_settings": {"rec": 0.5}},
+                {"league_id": "222", "name": "Work", "season": "2026", "total_rosters": 12,
+                 "status": "in_season", "scoring_settings": {"rec": 1.0}}])
+        return httpx.Response(500)
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    client = TestClient(app)
+    r = client.get("/connect/sleeper/vz_test").json()
+    assert r["user"] == {"user_id": "77", "display_name": "VZ"} and r["season"] == 2026
+    assert [(lg["key"], lg["teams"], lg["scoring_format"]) for lg in r["leagues"]] == [
+        ("sleeper:111", 8, "half"), ("sleeper:222", 12, "ppr")]
+    assert client.get("/connect/sleeper/ghost").status_code == 404
+    assert client.get("/connect/sleeper/bad%20name!").status_code == 400
+
+
+# ----------------------------------------------------------------- scoring formats
+class FormatService(FakeService):
+    """Half-PPR projections are 1 point lower, standard 2 lower; ?league= gives a
+    half-PPR league."""
+
+    def book(self, scoring=None):
+        off = {None: 0.0, "ppr": 0.0, "half": 1.0, "std": 2.0}[scoring]
+        return 2026, {w: df.assign(mean=df["mean"] - off) for w, df in self._b.items()}
+
+    def league(self, key=None):
+        import copy
+        lg = copy.deepcopy(self.league_obj)
+        if key:
+            lg.key, lg.scoring_format = key, "half"
+        return lg, []
+
+
+@pytest.fixture
+def fmt_client():
+    app.dependency_overrides[get_service] = FormatService
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def test_player_endpoints_take_a_scoring_format(fmt_client):
+    def top(**kw):
+        return fmt_client.get("/projections", params={"position": "WR", "limit": 1,
+                                                      **kw}).json()[0]["mean"]
+    assert top(scoring="half") == pytest.approx(top() - 1)
+    assert top(scoring="std") == pytest.approx(top(scoring="ppr") - 2)
+    d = fmt_client.get("/players/T3-WR/projection", params={"scoring": "std"}).json()
+    assert d["projection"]["mean"] == pytest.approx(top() - 2)
+    assert fmt_client.get("/startsit", params={"a": "T3-WR", "b": "T2-WR", "scoring": "half",
+                                               "n_sims": 500}).status_code == 200
+    assert fmt_client.get("/players/search", params={"q": "T3", "scoring": "half"}).json()
+    assert fmt_client.get("/projections", params={"scoring": "full"}).status_code == 422
+
+
+def test_league_endpoints_use_the_league_format(fmt_client):
+    def wr_mean(**kw):
+        info = fmt_client.get("/league", params=kw).json()
+        roster = next(t for t in info["teams"] if t["team_id"] == "T3")["roster"]
+        return info["scoring_format"], next(r["next_week_mean"] for r in roster
+                                            if r["player_id"] == "T3-WR")
+    fmt, ppr = wr_mean()
+    hfmt, half = wr_mean(league="sleeper:5")
+    assert (fmt, hfmt) == ("ppr", "half") and half == pytest.approx(ppr - 1)
+    assert fmt_client.get("/meta").json()["scoring_formats"] == ["ppr"]

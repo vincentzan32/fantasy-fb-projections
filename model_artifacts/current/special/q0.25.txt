@@ -5,7 +5,7 @@ num_tree_per_iteration=1
 label_index=0
 max_feature_idx=22
 objective=quantile
-feature_names=roll3_fantasy_points_ppr roll5_fantasy_points_ppr std_fantasy_points_ppr roll8_fp_std roll5_fp_max def_roll5_pts_allowed def_std_pts_allowed prev_season_ppg prev_season_games games_season games_career weeks_since_last_game is_home team_spread total_line implied_team_total opp_implied_total rest_days opp_rest_days div_game is_dome week position
+feature_names=roll3_fantasy_points roll5_fantasy_points std_fantasy_points roll8_fp_std roll5_fp_max def_roll5_pts_allowed def_std_pts_allowed prev_season_ppg prev_season_games games_season games_career weeks_since_last_game is_home team_spread total_line implied_team_total opp_implied_total rest_days opp_rest_days div_game is_dome week position
 feature_infos=[-3:26] [-3:26] [-4:40] [0:14.342743312012724] [-3:40] [-3:26] [-4:40] [-1:15.25] [1:17] [0:16] [0:145] [1:13] [0:1] [-22:22] [28.5:63.5] [9.75:36.25] [9.75:36.25] [4:17] [4:17] [0:1] [0:1] [1:18] -1:1:0
 tree_sizes=2611 2842 2883 2914 2901 2949 2889 2916 2896 2922 2896 2916 2940 2881 2924 2900 2907 2939 2912 2919 2908 2907 2906 2936 2930 2922 2910 2925 2938 2923 2935 2942 2907 2888 2919 2919 2923 2935 2920 2910 2942 2898 2929 2929 2908 2942 2920 2920 2925 2935 2954 2917 2938 2926 2909 2922 2925 2916 2937 2903 2945 2914 2941 2937 2911 2936 2949 2925 2953 2929 2913 2936 2906 2914 2923 2936 2923 2926 2938 2921 2943 2921 2944 2918 2959 2945 2918 2940 2920 2943 2915 2918 2963 2925 2936 2955 2927 2930 2933 2914 2943 2937 2950 2933 2926 2924 2930 2931 2952 2923 2914 2930 2929 2942 2935 2918 2933 2926 2944 2914 2927 2927 2926 2977 2960 2930
 
@@ -2545,14 +2545,14 @@ feature_importances:
 roll8_fp_std=360
 def_std_pts_allowed=321
 prev_season_ppg=311
-std_fantasy_points_ppr=294
+std_fantasy_points=294
 def_roll5_pts_allowed=270
 opp_implied_total=253
-roll5_fantasy_points_ppr=249
+roll5_fantasy_points=249
 games_career=233
 implied_team_total=218
 team_spread=195
-roll3_fantasy_points_ppr=189
+roll3_fantasy_points=189
 total_line=186
 roll5_fp_max=112
 week=98

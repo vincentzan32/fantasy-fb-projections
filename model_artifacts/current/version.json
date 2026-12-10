@@ -2,5 +2,19 @@
   "model_version": "lgbm-20261210",
   "model_type": "global",
   "trained_through": "2026 wk 13",
-  "test_mae": 4.362948072772735
+  "test_mae": 4.362948072772735,
+  "formats": {
+    "ppr": {
+      "model_type": "global",
+      "test_mae": 4.362948072772735
+    },
+    "half": {
+      "model_type": "global",
+      "test_mae": 3.9725257325247987
+    },
+    "std": {
+      "model_type": "global",
+      "test_mae": 3.623412291682484
+    }
+  }
 }

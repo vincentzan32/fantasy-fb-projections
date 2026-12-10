@@ -101,7 +101,7 @@ class ModelSet:
         return ms
 
 
-def calibrate(ms: ModelSet, holdout: pd.DataFrame, y_col: str = "fantasy_points_ppr") -> dict:
+def calibrate(ms: ModelSet, holdout: pd.DataFrame, y_col: str = "fantasy_points") -> dict:
     """Conformal-style quantile calibration on a held-out season.
 
     For quantile level q, we want P(y <= pred_q) = q on new data. Quantile models fit on
@@ -125,7 +125,7 @@ def _key_str(k) -> str:
 
 def fit_model_set(train: pd.DataFrame, features: list[str], per_position: bool,
                   valid: pd.DataFrame | None = None, rounds: dict | None = None,
-                  y_col: str = "fantasy_points_ppr") -> ModelSet:
+                  y_col: str = "fantasy_points") -> ModelSet:
     """Fit mean + quantile models. Pass `valid` to early-stop, or `rounds` (from a previous
     early-stopped fit) to train a fixed number of iterations on all data."""
     ms = ModelSet(features=features, per_position=per_position)

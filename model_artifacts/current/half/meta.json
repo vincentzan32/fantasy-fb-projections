@@ -1,6 +1,6 @@
 {
   "features": [
-    "roll3_fantasy_points_ppr",
+    "roll3_fantasy_points",
     "roll3_targets",
     "roll3_receptions",
     "roll3_carries",
@@ -14,7 +14,7 @@
     "roll3_air_yards_share",
     "roll3_wopr",
     "roll3_offense_pct",
-    "roll5_fantasy_points_ppr",
+    "roll5_fantasy_points",
     "roll5_targets",
     "roll5_receptions",
     "roll5_carries",
@@ -28,7 +28,7 @@
     "roll5_air_yards_share",
     "roll5_wopr",
     "roll5_offense_pct",
-    "std_fantasy_points_ppr",
+    "std_fantasy_points",
     "std_targets",
     "std_receptions",
     "std_carries",
@@ -65,13 +65,13 @@
   ],
   "per_position": false,
   "quantile_offsets": {
-    "q0.05": -0.005339525805921657,
-    "q0.10": -0.0059945861419522205,
-    "q0.25": -0.020734908771089484,
-    "q0.50": -0.022944478264289754,
-    "q0.75": -0.06886979009594052,
-    "q0.90": 0.19071211976061697,
-    "q0.95": 0.42376168575174633
+    "q0.05": -0.001884413647496225,
+    "q0.10": -0.004439288004444313,
+    "q0.25": -0.013879833013339726,
+    "q0.50": -0.016594499544120594,
+    "q0.75": -0.02169363146756864,
+    "q0.90": 0.00983130699121082,
+    "q0.95": 0.27078146051750585
   },
   "keys": [
     "mean",

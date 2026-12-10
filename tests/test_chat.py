@@ -68,6 +68,27 @@ def test_at_most_two_calls_and_every_tool_call_gets_a_result(tools):
 def test_system_prompt_has_the_summary_and_ground_rules(tools):
     s = chat.system_prompt(tools)
     assert "Never invent stats" in s and "a_rb3" in s and "Team T0" in s
+    assert "Scoring:" not in s  # no notes: the league matches its projections
+
+
+def test_system_prompt_names_the_platform_format_and_scoring_gaps(tools):
+    lg = tools.ctx.league
+    lg.key, lg.scoring_format = "espn:123", "half"
+    lg.notes = ["Passing TDs: your league scores 6, projections assume 4."]
+    s = chat.system_prompt(tools)
+    assert "one of 4 teams in a half PPR ESPN league" in s
+    assert "Scoring: projections use this league's closest format" in s
+    assert "Passing TDs: your league scores 6" in s
+
+
+def test_numbers_given_to_the_model_have_one_decimal(tools):
+    import re
+
+    assert chat.tidy({"a": 136.0349, "b": [2.25, 3], "c": "44%", "d": None}) == {
+        "a": 136.0, "b": [2.2, 3], "c": "44%", "d": None}
+    summary = chat.compact_report(tools.report())
+    assert not re.search(r"\d\.\d{2,}", str(summary)), summary
+    assert not re.search(r"\d\.\d{2,}", str(tools.run("get_player", {"name": "a_rb3"})))
 
 
 # ----------------------------------------------------------------- tools

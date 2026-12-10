@@ -45,6 +45,8 @@ export interface RosterPlayer {
 export interface LeagueTeam {
   team_id: string
   name: string
+  owner: string | null
+  owner_id: string | null
   wins: number
   losses: number
   ties: number
@@ -52,7 +54,13 @@ export interface LeagueTeam {
   roster: RosterPlayer[]
 }
 
+export type Scoring = 'ppr' | 'half' | 'std'
+
 export interface LeagueInfo {
+  key: string
+  platform: string
+  scoring_format: Scoring
+  scoring_label: string
   name: string
   season: number
   current_week: number
@@ -112,6 +120,8 @@ export interface Meta {
   model_version: string | null
   projections_updated: string | null
   league_configured: boolean
+  default_league: string | null
+  scoring_formats: Scoring[]
 }
 
 export class ApiError extends Error {
@@ -140,26 +150,68 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>
 }
 
-const qs = (params: Record<string, string | number | undefined>) => {
+const qs = (params: Record<string, string | number | null | undefined>) => {
   const p = new URLSearchParams()
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') p.set(k, String(v))
+  for (const [k, v] of Object.entries(params)) if (v != null && v !== '') p.set(k, String(v))
   const s = p.toString()
   return s ? `?${s}` : ''
+}
+
+// The league and scoring format every request uses, set by LeagueProvider (league.tsx).
+// No league = the site's own league; the server picks its default.
+let active: { league?: string; scoring?: Scoring } = {}
+export function setActiveLeague(a: { league?: string; scoring?: Scoring }) {
+  active = a
+}
+const L = () => active.league
+const S = () => active.scoring
+
+export interface OwnerTeam { team_id: string; name: string; owner: string | null; owner_id: string | null }
+export interface Owners {
+  league: string
+  key: string
+  platform: string
+  scoring_format: Scoring
+  my_team_id: string | null
+  teams: OwnerTeam[]
+  owners: Record<string, string> // player_id -> team_id; free agents are absent
+}
+
+export interface ConnectLeague {
+  key: string
+  league_id: string
+  name: string
+  season: number
+  teams: number
+  status: string | null
+  scoring_format: Scoring
+}
+export interface SleeperLeagues {
+  user: { user_id: string; display_name: string }
+  season: number
+  leagues: ConnectLeague[]
 }
 
 export const api = {
   meta: () => request<Meta>('/meta'),
   projections: (week?: number, position?: string, limit = 150) =>
-    request<Projection[]>(`/projections${qs({ week, position, limit })}`),
-  search: (q: string, week?: number) => request<PlayerHit[]>(`/players/search${qs({ q, week })}`),
+    request<Projection[]>(`/projections${qs({ week, position, limit, scoring: S() })}`),
+  search: (q: string, week?: number) =>
+    request<PlayerHit[]>(`/players/search${qs({ q, week, scoring: S() })}`),
   player: (id: string, week?: number) =>
-    request<PlayerDetail>(`/players/${encodeURIComponent(id)}/projection${qs({ week })}`),
+    request<PlayerDetail>(`/players/${encodeURIComponent(id)}/projection${qs({ week, scoring: S() })}`),
   startSit: (a: string, b: string, week?: number) =>
-    request<StartSit>(`/startsit${qs({ a, b, week })}`),
-  league: () => request<LeagueInfo>('/league'),
-  playoffOdds: (n_sims = 10000) => request<PlayoffOdds>(`/league/playoff-odds${qs({ n_sims })}`),
+    request<StartSit>(`/startsit${qs({ a, b, week, scoring: S() })}`),
+  league: () => request<LeagueInfo>(`/league${qs({ league: L() })}`),
+  /** Owners of the active league, or of `key` (to preview a league before connecting). */
+  owners: (key?: string) => request<Owners>(`/league/owners${qs({ league: key ?? L() })}`),
+  playoffOdds: (n_sims = 10000) =>
+    request<PlayoffOdds>(`/league/playoff-odds${qs({ n_sims, league: L() })}`),
   trade: (body: { team_a: string; team_b: string; a_gives: string[]; b_gives: string[] }) =>
-    request<TradeResult>('/trade/evaluate', { method: 'POST', body: JSON.stringify(body) }),
+    request<TradeResult>('/trade/evaluate', { method: 'POST', body: JSON.stringify({ ...body, league: L() }) }),
+  /** A Sleeper user's leagues this season (Sleeper's API is public: no login). */
+  sleeperLeagues: (username: string) =>
+    request<SleeperLeagues>(`/connect/sleeper/${encodeURIComponent(username)}`),
 }
 
 // ---------------------------------------------------------------- advisor
@@ -272,6 +324,7 @@ export interface AdvisorReport {
   trades: { open: boolean; deadline: number | null; two_team: TwoTeamTrade[]; three_way: ThreeWayTrade[] }
   notes: string[]
   projection_version: string | null
+  scoring_format: Scoring | null
   generated_at: string | null
   seconds: number | null
 }
@@ -280,8 +333,9 @@ export interface ChatTurn { role: 'user' | 'assistant'; content: string }
 export interface ChatResponse { reply: string; tools_used: { name: string; args: Record<string, unknown> }[]; provider: string; model: string }
 
 export const advisorApi = {
-  teams: () => request<AdvisorTeams>('/advisor/teams'),
-  report: (teamId: string) => request<AdvisorReport>(`/advisor/${encodeURIComponent(teamId)}`),
+  teams: () => request<AdvisorTeams>(`/advisor/teams${qs({ league: L() })}`),
+  report: (teamId: string) =>
+    request<AdvisorReport>(`/advisor/${encodeURIComponent(teamId)}${qs({ league: L() })}`),
   chat: (body: { team_id: string; message: string; history: ChatTurn[] }) =>
-    request<ChatResponse>('/advisor/chat', { method: 'POST', body: JSON.stringify(body) }),
+    request<ChatResponse>('/advisor/chat', { method: 'POST', body: JSON.stringify({ ...body, league: L() }) }),
 }

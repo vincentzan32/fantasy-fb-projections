@@ -6,6 +6,7 @@ import {
 } from '../api'
 import { EmptyState, ErrorBox, Icon, Loading, PageTitle, PositionBadge, StatTile } from '../components/ui'
 import { pct, pts, useAsync } from '../hooks'
+import { platformName, SCORING_LABEL, useLeague } from '../league'
 
 // ---------------------------------------------------------------- formatting
 
@@ -119,8 +120,10 @@ function Message({ text }: { text: string }) {
 
 function StartSitCard({ r }: { r: AdvisorReport }) {
   const ss = r.start_sit
+  const where = platformName(useLeague().platform)
   const sub = <>
-    Week {ss.week}{ss.opponent ? <> vs <strong>{ss.opponent.name}</strong></> : null}. Your lineup as set on Sleeper vs the best one by projection.
+    Week {ss.week}{ss.opponent ? <> vs <strong>{ss.opponent.name}</strong></> : null}. Your lineup as set
+    {where && where !== 'Demo' ? ` on ${where}` : ''} vs the best one by projection.
   </>
   return (
     <Section id="adv-startsit" title="Start / Sit" sub={sub}>
@@ -352,8 +355,11 @@ function ChatPanel({ teamId }: { teamId: string }) {
 
 export default function Advisor() {
   const teams = useAsync(() => advisorApi.teams(), [])
+  const lg = useLeague()
   const [params, setParams] = useSearchParams()
-  const teamId = params.get('team') ?? teams.data?.default_team_id ?? ''
+  const mine = lg.myTeamId && teams.data?.teams.some((t) => t.team_id === lg.myTeamId) ? lg.myTeamId : undefined
+  const teamId = params.get('team') ?? mine ?? teams.data?.default_team_id ?? ''
+  const where = platformName(lg.platform)
   const report = useAsync(() => (teamId ? advisorApi.report(teamId) : Promise.resolve(undefined)), [teamId])
 
   const picker = teams.data && (
@@ -365,7 +371,8 @@ export default function Advisor() {
     </select>
   )
   const title = <PageTitle eyebrow="Advisor" title="What should I do this week?" actions={picker}
-    sub={<>Every number comes from our projections and simulating the rest of the season. Nothing is changed or sent on Sleeper.</>} />
+    sub={<>Every number comes from our {SCORING_LABEL[lg.scoring].toLowerCase()} projections and simulating the rest of the
+      season. Nothing is changed or sent{where && where !== 'Demo' ? ` on ${where}` : ''}.</>} />
 
   if (teams.error) return <>{title}<ErrorBox error={teams.error} /></>
   if (!teams.data) return <>{title}<Loading label="Loading league…" /></>

@@ -24,6 +24,7 @@ class Team:
     ties: int = 0
     points_for: float = 0.0
     owner: str = ""                 # platform display name of the manager
+    owner_id: str = ""              # platform user id of the manager (to find "my" team)
     # Current lineup as set on the platform, one entry per starting slot in
     # League.starter_slots order (None = empty slot or a player we can't match).
     starters: list = field(default_factory=list)
@@ -64,6 +65,10 @@ class League:
     ir_slots: int = 0
     ir_rules: dict = field(default_factory=dict)  # e.g. {"reserve_allow_out": 1}
     trade_deadline: int | None = None   # last week trades are processed (None = unknown)
+    # Which league this is ("sleeper:<id>", "espn:<id>", "demo") and the projection format
+    # it uses ("ppr", "half", "std"; see config.SCORING_FORMATS).
+    key: str = ""
+    scoring_format: str = "ppr"
 
     @property
     def max_active(self) -> int | None:

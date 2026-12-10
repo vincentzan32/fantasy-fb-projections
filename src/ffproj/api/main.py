@@ -9,8 +9,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from ffproj.advisor import llm
 from ffproj.api import schemas
 from ffproj.api.service import NoProjections, Service, UnknownTeam
-from ffproj.config import get_settings
+from ffproj.config import FORMAT_LABELS
 from ffproj.db.session import get_engine
+from ffproj.ingest.league import (
+    LeagueError,
+    default_league_key,
+    platform_of,
+    sleeper_user_leagues,
+)
 from ffproj.simulate import engine as sim
 
 app = FastAPI(title="Fantasy Football Projections", version="1.0")
@@ -35,12 +41,23 @@ def _not_found(e: Exception):
     raise HTTPException(status_code=404, detail=str(e)) from e
 
 
-def _league_or_503(svc: Service):
+# ?league=sleeper:<id> | espn:<id> | demo on every league endpoint; omitted = the site's own.
+LEAGUE_Q = Query(None, alias="league", max_length=40, description=schemas.LEAGUE_KEY_DOC)
+# ?scoring=ppr | half | std on player endpoints (a league's own endpoints use its format).
+SCORING_Q = Query(None, pattern="^(ppr|half|std)$",
+                  description="Scoring format: ppr, half or std (default ppr)")
+
+
+def _league_or_503(svc: Service, key: str | None = None):
+    """Load a league or answer with why not: 400 bad key, 403 private ESPN league,
+    404 no such league, 502 platform unreachable, 503 nothing configured."""
     try:
-        return svc.league()
-    except RuntimeError as e:  # league not configured
+        return svc.league(key)
+    except LeagueError as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e
+    except RuntimeError as e:  # league not configured / no projections yet
         raise HTTPException(status_code=503, detail=str(e)) from e
-    except Exception as e:  # ESPN unreachable / bad cookies
+    except Exception as e:  # anything unexpected from the platform client
         raise HTTPException(status_code=502, detail=f"league fetch failed: {e}") from e
 
 
@@ -54,23 +71,24 @@ def meta(svc: Service = Depends(get_service)):
     season, weeks, version, updated = svc.projection_status()
     return {"season": season or 0, "next_week": min(weeks) if weeks else 0,
             "model_version": version, "projections_updated": updated,
-            "league_configured": bool(get_settings().league_id)
-            or get_settings().league_platform == "demo"}
+            "league_configured": default_league_key() is not None,
+            "default_league": default_league_key(), "scoring_formats": svc.scoring_formats()}
 
 
 @app.get("/players/search", response_model=list[schemas.PlayerHit])
 def search_players(q: str = Query(min_length=2), week: int | None = None,
-                   svc: Service = Depends(get_service)):
+                   scoring: str | None = SCORING_Q, svc: Service = Depends(get_service)):
     """Search by any part of a name (case/punctuation-insensitive). `week` limits results to
     players with a projection that week."""
-    return svc.search(q, week=week)
+    return svc.search(q, week=week, scoring=scoring)
 
 
 @app.get("/projections", response_model=list[schemas.Projection])
 def projections(week: int | None = None, position: str | None = None,
-                limit: int = Query(100, le=500), svc: Service = Depends(get_service)):
+                limit: int = Query(100, le=500), scoring: str | None = SCORING_Q,
+                svc: Service = Depends(get_service)):
     try:
-        season, w, proj = svc.week_or_next(week)
+        season, w, proj = svc.week_or_next(week, scoring)
     except LookupError as e:
         _not_found(e)
     if position:
@@ -81,27 +99,28 @@ def projections(week: int | None = None, position: str | None = None,
 
 @app.get("/players/{player_id}/projection", response_model=schemas.PlayerDetail)
 def player_projection(player_id: str, week: int | None = None,
-                      svc: Service = Depends(get_service)):
+                      scoring: str | None = SCORING_Q, svc: Service = Depends(get_service)):
     try:
-        season, w, proj = svc.week_or_next(week)
+        season, w, proj = svc.week_or_next(week, scoring)
     except LookupError as e:
         _not_found(e)
-    _, book = svc.book()
+    _, book = svc.book(scoring)
     upcoming = [svc.to_projection(player_id, b.loc[player_id], season, wk)
                 for wk, b in sorted(book.items()) if player_id in b.index]
     current = (svc.to_projection(player_id, proj.loc[player_id], season, w)
                if player_id in proj.index else None)
     if current is None and not upcoming:
         raise HTTPException(404, f"no projections for player {player_id}")
-    return {"projection": current, "upcoming": upcoming, "recent": svc.recent_games(player_id)}
+    return {"projection": current, "upcoming": upcoming,
+            "recent": svc.recent_games(player_id, scoring=scoring)}
 
 
 @app.get("/startsit", response_model=schemas.StartSit)
 def start_sit(a: str, b: str, week: int | None = None,
               n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
-              svc: Service = Depends(get_service)):
+              scoring: str | None = SCORING_Q, svc: Service = Depends(get_service)):
     try:
-        season, w, proj = svc.week_or_next(week)
+        season, w, proj = svc.week_or_next(week, scoring)
     except LookupError as e:
         _not_found(e)
     for pid in (a, b):
@@ -115,9 +134,9 @@ def start_sit(a: str, b: str, week: int | None = None,
 
 
 @app.get("/league", response_model=schemas.LeagueInfo)
-def league_info(svc: Service = Depends(get_service)):
-    league, unmatched = _league_or_503(svc)
-    _, book = svc.book()
+def league_info(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
+    league, unmatched = _league_or_503(svc, league_key)
+    _, book = svc.book(league.scoring_format)
     nxt = book.get(league.current_week)
     players = svc.players().set_index("gsis_id")
     teams = []
@@ -134,20 +153,37 @@ def league_info(svc: Service = Depends(get_service)):
                 "out_this_week": pid in league.unavailable_now,
             })
         roster.sort(key=lambda r: -(r["next_week_mean"] or 0))
-        teams.append({"team_id": t.team_id, "name": t.name, "wins": t.wins,
+        teams.append({"team_id": t.team_id, "name": t.name, "owner": t.owner or None,
+                      "owner_id": t.owner_id or None, "wins": t.wins,
                       "losses": t.losses, "ties": t.ties, "points_for": t.points_for,
                       "roster": roster})
-    return {"name": league.name, "season": league.season, "current_week": league.current_week,
+    return {"key": league.key or default_league_key() or "", "platform": platform_of(league.key),
+            "scoring_format": league.scoring_format,
+            "scoring_label": FORMAT_LABELS[league.scoring_format],
+            "name": league.name, "season": league.season, "current_week": league.current_week,
             "regular_season_weeks": league.regular_season_weeks,
             "playoff_teams": league.playoff_teams, "slots": league.slots, "teams": teams,
             "unmatched_players": unmatched, "notes": league.notes}
 
 
+@app.get("/league/owners", response_model=schemas.Owners)
+def league_owners(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
+    """Player -> fantasy team for every rostered player (IR included), plus which team is
+    yours. Small and cached with the league, so any page can label players by owner."""
+    league, _ = _league_or_503(svc, league_key)
+    return {"league": league.name, "key": league.key or default_league_key() or "",
+            "platform": platform_of(league.key), "scoring_format": league.scoring_format,
+            "my_team_id": svc.default_team(league),
+            "teams": [{"team_id": t.team_id, "name": t.name, "owner": t.owner or None,
+                       "owner_id": t.owner_id or None} for t in league.teams],
+            "owners": {pid: t.team_id for t in league.teams for pid in t.player_ids}}
+
+
 @app.get("/league/playoff-odds", response_model=schemas.PlayoffOdds)
 def playoff_odds(n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
-                 svc: Service = Depends(get_service)):
-    league, _ = _league_or_503(svc)
-    _, book = svc.book()
+                 league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
+    league, _ = _league_or_503(svc, league_key)
+    _, book = svc.book(league.scoring_format)
     odds = sim.playoff_odds(league, book, n_sims=n_sims, seed=0)
     return {"league": league.name, "season": league.season,
             "weeks_remaining": league.remaining_weeks, "playoff_teams": league.playoff_teams,
@@ -158,8 +194,8 @@ def playoff_odds(n_sims: int = Query(sim.DEFAULT_SIMS, ge=500, le=50000),
 
 @app.post("/trade/evaluate", response_model=schemas.TradeResult)
 def trade_evaluate(req: schemas.TradeRequest, svc: Service = Depends(get_service)):
-    league, _ = _league_or_503(svc)
-    _, book = svc.book()
+    league, _ = _league_or_503(svc, req.league)
+    _, book = svc.book(league.scoring_format)
     try:
         return sim.evaluate_trade(league, book, req.team_a, req.team_b, req.a_gives,
                                   req.b_gives, n_sims=req.n_sims, seed=0)
@@ -169,23 +205,24 @@ def trade_evaluate(req: schemas.TradeRequest, svc: Service = Depends(get_service
 
 # --------------------------------------------------------------------------- advisor
 @app.get("/advisor/teams", response_model=schemas.AdvisorTeams)
-def advisor_teams(svc: Service = Depends(get_service)):
+def advisor_teams(league_key: str | None = LEAGUE_Q, svc: Service = Depends(get_service)):
     """Teams the advisor can analyze, and the one to open by default (MY_TEAM)."""
-    league, _ = _league_or_503(svc)
+    league, _ = _league_or_503(svc, league_key)
     return {"default_team_id": svc.default_team(league),
             "teams": [{"team_id": t.team_id, "name": t.name, "owner": t.owner or t.name}
                       for t in league.teams]}
 
 
 @app.get("/advisor/{team_id}", response_model=schemas.AdvisorReport)
-def advisor(team_id: str, svc: Service = Depends(get_service)):
+def advisor(team_id: str, league_key: str | None = LEAGUE_Q,
+            svc: Service = Depends(get_service)):
     """Every recommendation for one team: start/sit, waiver adds/drops, K/DEF streaming,
     IR moves and stashes, and 2-team / 3-way trade ideas with drafted messages. All numbers
     come from the projections and the Monte Carlo simulator (no LLM). Cached per projection
     batch and league state, so only the first request after a change is slow (~6 s)."""
-    _league_or_503(svc)
+    _league_or_503(svc, league_key)
     try:
-        return svc.advice(team_id)
+        return svc.advice(team_id, league_key)
     except UnknownTeam as e:
         _not_found(e)
     except NoProjections as e:
@@ -197,9 +234,10 @@ def advisor_chat(req: schemas.ChatRequest, svc: Service = Depends(get_service)):
     """Ask the Advisor a question. An LLM (Gemini by default) answers using the advisor's
     own numbers via tool calls; it never makes up stats. At most two LLM calls per question.
     429 when the LLM is rate limited, 503 when no key is configured."""
-    _league_or_503(svc)
+    _league_or_503(svc, req.league)
     try:
-        return svc.chat(req.team_id, req.message, [h.model_dump() for h in req.history])
+        return svc.chat(req.team_id, req.message, [h.model_dump() for h in req.history],
+                        league_key=req.league)
     except llm.LLMNotConfigured as e:
         raise HTTPException(503, str(e)) from e
     except llm.LLMBusy as e:
@@ -210,3 +248,14 @@ def advisor_chat(req: schemas.ChatRequest, svc: Service = Depends(get_service)):
         _not_found(e)
     except NoProjections as e:
         raise HTTPException(503, str(e)) from e
+
+
+# --------------------------------------------------------------------------- connect
+@app.get("/connect/sleeper/{username}", response_model=schemas.SleeperLeagues)
+def connect_sleeper(username: str, season: int | None = Query(None, ge=2017, le=2100)):
+    """A Sleeper user's NFL leagues for the season (Sleeper's API is public: no login).
+    Pick one and pass its key as ?league= to every league endpoint."""
+    try:
+        return sleeper_user_leagues(username, season)
+    except LeagueError as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e

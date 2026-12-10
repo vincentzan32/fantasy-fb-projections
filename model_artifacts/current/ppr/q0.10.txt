@@ -5,7 +5,7 @@ num_tree_per_iteration=1
 label_index=0
 max_feature_idx=61
 objective=quantile
-feature_names=roll3_fantasy_points_ppr roll3_targets roll3_receptions roll3_carries roll3_rushing_yards roll3_receiving_yards roll3_passing_yards roll3_attempts roll3_passing_tds roll3_td_total roll3_target_share roll3_air_yards_share roll3_wopr roll3_offense_pct roll5_fantasy_points_ppr roll5_targets roll5_receptions roll5_carries roll5_rushing_yards roll5_receiving_yards roll5_passing_yards roll5_attempts roll5_passing_tds roll5_td_total roll5_target_share roll5_air_yards_share roll5_wopr roll5_offense_pct std_fantasy_points_ppr std_targets std_receptions std_carries std_rushing_yards std_receiving_yards std_passing_yards std_attempts std_passing_tds std_td_total std_target_share std_air_yards_share std_wopr std_offense_pct roll8_fp_std roll5_fp_max def_roll5_pts_allowed def_std_pts_allowed prev_season_ppg prev_season_games games_season games_career weeks_since_last_game is_home team_spread total_line implied_team_total rest_days opp_rest_days div_game is_dome age week position
+feature_names=roll3_fantasy_points roll3_targets roll3_receptions roll3_carries roll3_rushing_yards roll3_receiving_yards roll3_passing_yards roll3_attempts roll3_passing_tds roll3_td_total roll3_target_share roll3_air_yards_share roll3_wopr roll3_offense_pct roll5_fantasy_points roll5_targets roll5_receptions roll5_carries roll5_rushing_yards roll5_receiving_yards roll5_passing_yards roll5_attempts roll5_passing_tds roll5_td_total roll5_target_share roll5_air_yards_share roll5_wopr roll5_offense_pct std_fantasy_points std_targets std_receptions std_carries std_rushing_yards std_receiving_yards std_passing_yards std_attempts std_passing_tds std_td_total std_target_share std_air_yards_share std_wopr std_offense_pct roll8_fp_std roll5_fp_max def_roll5_pts_allowed def_std_pts_allowed prev_season_ppg prev_season_games games_season games_career weeks_since_last_game is_home team_spread total_line implied_team_total rest_days opp_rest_days div_game is_dome age week position
 feature_infos=[-2:43.100000000000001] [0:19] [0:16] [0:32] [-10:173.33333333333334] [-7:191] [-3:474.66666666666669] [0:54.666666666666664] [0:5] [0:5] [0:0.48717948717948717] [-0.38095238095238093:0.96869137103640757] [-0.055239687848383512:1.2502429149797569] [0:1] [-2:43.100000000000001] [0:19] [0:16] [0:31] [-10:154] [-7:180] [-3:439] [0:54] [0:5] [0:5] [0:0.48717948717948717] [-0.38095238095238093:0.77491054081194477] [-0.024162331227548621:1.2502429149797569] [0:1] [-2.6000000000000001:46.799999999999997] [0:21] [0:16] [0:31] [-14:174] [-9:215] [-3:466] [0:59] [0:5] [0:5] [0:0.59090909090909094] [-0.38961038961038963:0.90355329949238583] [-0.028168842266350212:1.5188509460083064] [0:1] [0:34.931074990615443] [-2:57.899999999999999] [1.6000000000000001:78.099999999999994] [0:79.400000000000006] [-0.88:30.133333333333336] [1:18] [0:17] [0:140] [1:16] [0:1] [-22:22] [28.5:63.5] [9.75:36.25] [4:17] [4:17] [0:1] [0:1] [20.637919233401778:45.431895961670087] [1:18] -1:2:1:3:0
 tree_sizes=2524 2498 2586 2566 2617 2554 2551 2553 2527 2546 2643 2543 2513 2525 2532 2563 2524 2541 2541 2614 2554 2630 2569 2606 2570 2644 2575 2547 2529 2645 2684 2587 2692 2661 2623 2727 2689 2604 2679 2639 2686 2682 2736 2694 2684 2606 2703 2644 2701 2674 2706 2643 2586 2673 2614 2694 2682 2643 2588 2678 2660 2667 2700 2795 2649 2689 2663 2785 2700 2711 2634 2758 2712 2695 2708 2652 2688 2730 2695 2720 2732 2724 2781 2764 2760 2731 2722 2765 2864 2839 2878 2839 2835 2759 2838 2825 2838 2825 2866 2820 2856 2856 2843 2822 2822 2854 2784 2785 2822 2823 2825 2854 2822 2826 2842 2789 2828 2868 2847 2890 2796 2910 2904 2897 2888 2866 2870 2882 2859 2861 2864 2880 2868 2871 2886 2834 2847 2898 2849 2852 2872 2853 2845 2811 2862 2824 2894 2887 2858 2866 2876 2871 2907 2861 2858 2900 2883 2875 2846 2864 2832 2886 2829 2884 2859 2832 2909 2925 2894 2891 2831 2867 2842 2871 2896 2854 2888 2822 2859 2862 2850 2834 2884 2857 2882 2856 2846 2839 2897 2888 2844 2835 2850 2916 2874 2850 2833 2828 2885 2873 2853 2782 2904 2878 2799 2797 2887 2860 2878 2895 2881 2818 2825 2887 2817 2897 2904 2866 2830 2868 2856 2852 2841 2847 2822 2827 2825 2851 2801 2856 2853 2874 2793 2823 2881 2855 2875 2892 2827 2829 2826 2850 2801 2827 2836 2845 2889 2853 2804 2834 2854 2850 2838 2841 2854 2807 2856 2876 2843 2764 2895 2836 2823 2814 2851 2811 2828 2803 2802 2877 2773 2833 2862 2868 2923 2887 2818 2817 2860 2848 2857 2855 2840 2826 2831 2849 2810 2841 2838 2839 2819 2828 2822 2852 2843
 
@@ -5793,19 +5793,19 @@ end of trees
 feature_importances:
 roll8_fp_std=561
 std_offense_pct=541
-roll5_fantasy_points_ppr=514
+roll5_fantasy_points=514
 roll3_offense_pct=416
 roll5_fp_max=401
 prev_season_ppg=396
 std_carries=361
 def_std_pts_allowed=331
 games_career=287
-roll3_fantasy_points_ppr=273
+roll3_fantasy_points=273
 roll5_offense_pct=268
 roll5_carries=254
 def_roll5_pts_allowed=240
 implied_team_total=240
-std_fantasy_points_ppr=222
+std_fantasy_points=222
 std_targets=222
 age=215
 weeks_since_last_game=203

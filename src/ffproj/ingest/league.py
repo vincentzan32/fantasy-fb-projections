@@ -1,23 +1,118 @@
-"""Load the fantasy league (teams, rosters, schedule, standings) from Sleeper or ESPN.
+"""Load a fantasy league (teams, rosters, schedule, standings) from Sleeper or ESPN.
 
-`fetch_league()` dispatches on LEAGUE_PLATFORM. Each platform has a pure conversion function
-(`league_from_sleeper`, `league_from_espn`) into our platform-agnostic `League`, unit-tested
-with fake API responses.
+A league is named by a key: "sleeper:<id>", "espn:<id>" or "demo". `fetch_league()` loads
+one (the site's own league from LEAGUE_PLATFORM / LEAGUE_ID when no key is given). Each
+platform has a pure conversion function (`league_from_sleeper`, `league_from_espn`) into
+our platform-agnostic `League`, unit-tested with fake API responses.
 
-Sleeper's API is public (league ID only). Private ESPN leagues also need the `espn_s2` and
-`SWID` cookies from a logged-in browser (see README).
+Sleeper's API is public (league ID only). ESPN leagues load by ID when they're public; the
+site's own private ESPN league can use the `espn_s2` and `SWID` cookies from `.env`, but
+other people's private leagues aren't supported (see docs/multi-league.md).
 """
 
 import logging
 import re
 import time
+from collections import OrderedDict
 
 import pandas as pd
 
-from ffproj.config import ALL_POSITIONS, Settings, get_settings
+from ffproj.config import (
+    ALL_POSITIONS,
+    DEFAULT_FORMAT,
+    Settings,
+    format_rules,
+    get_settings,
+    nearest_format,
+)
 from ffproj.simulate.league import DEFAULT_SLOTS, League, Matchup, Team
 
 log = logging.getLogger(__name__)
+
+
+# ----------------------------------------------------------------------------- league keys
+
+class LeagueError(Exception):
+    """A league couldn't be loaded. `status` is the HTTP status the API answers with."""
+    status = 502
+
+
+class BadLeagueKey(LeagueError):
+    status = 400
+
+
+class LeagueNotFound(LeagueError):
+    status = 404
+
+
+class LeaguePrivate(LeagueError):
+    status = 403
+
+
+PLATFORMS = ("sleeper", "espn")
+_LEAGUE_ID = re.compile(r"^\d{1,25}$")
+
+
+def parse_league_key(key: str) -> tuple[str, str]:
+    """'sleeper:123' -> ('sleeper', '123'); 'demo' -> ('demo', ''). Raises BadLeagueKey."""
+    key = key.strip().lower()
+    if key == "demo":
+        return "demo", ""
+    platform, _, league_id = key.partition(":")
+    if platform not in PLATFORMS or not _LEAGUE_ID.match(league_id):
+        raise BadLeagueKey(f"Unknown league {key!r}: expected sleeper:<id> or espn:<id>.")
+    return platform, league_id
+
+
+def default_league_key(settings: Settings | None = None) -> str | None:
+    """The site's own league, from LEAGUE_PLATFORM / LEAGUE_ID (None if not configured)."""
+    settings = settings or get_settings()
+    platform = settings.league_platform.strip().lower()
+    if platform == "demo":
+        return "demo"
+    if not settings.league_id:
+        return None
+    return f"{platform}:{settings.league_id.strip()}"
+
+
+PLATFORM_LABELS = {"sleeper": "Sleeper", "espn": "ESPN", "demo": "demo"}
+
+
+def platform_of(key: str | None) -> str:
+    """'sleeper:123' -> 'sleeper'. A league with no key is the site's own league."""
+    key = key or default_league_key() or ""
+    return key.partition(":")[0].strip().lower()
+
+
+def platform_label(key: str | None) -> str:
+    """'sleeper:123' -> 'Sleeper', for copy like "your Sleeper league"."""
+    p = platform_of(key)
+    return PLATFORM_LABELS.get(p, p or "fantasy")
+
+
+# ScoringRules field -> how a note names it.
+RULE_LABELS = {
+    "receptions": "Points per reception", "passing_tds": "Passing TDs",
+    "rushing_tds": "Rushing TDs", "receiving_tds": "Receiving TDs",
+    "passing_yards": "Points per passing yard", "rushing_yards": "Points per rushing yard",
+    "receiving_yards": "Points per receiving yard", "passing_interceptions": "Interceptions",
+    "fumbles_lost": "Fumbles lost", "passing_2pt_conversions": "Passing 2-pt conversions",
+    "rushing_2pt_conversions": "Rushing 2-pt conversions",
+    "receiving_2pt_conversions": "Receiving 2-pt conversions",
+}
+
+
+def scoring_notes(league_rules: dict[str, float], fmt: str) -> list[str]:
+    """How a league's scoring ({ScoringRules field: points}) differs from what the chosen
+    format's projections assume, one sentence each."""
+    rules = format_rules(fmt)
+    notes = []
+    for field_name, value in league_rules.items():
+        ours = getattr(rules, field_name)
+        if abs(float(value) - ours) > 1e-9:
+            notes.append(f"{RULE_LABELS.get(field_name, field_name)}: your league scores "
+                         f"{float(value):g}, projections assume {ours:g}.")
+    return notes
 
 # ESPN lineup-slot label -> our slot name. Bench / IR slots are ignored.
 ESPN_SLOT_MAP = {
@@ -28,6 +123,9 @@ ESPN_SLOT_MAP = {
 UNAVAILABLE_STATUSES = {"OUT", "INJURY_RESERVE", "SUSPENSION"}
 # ESPN team abbreviations that differ from nflverse's (used to match D/ST to a team code).
 ESPN_TEAM_CODES = {"WSH": "WAS", "LAR": "LA"}
+# ESPN scoring stat id -> our ScoringRules field, for checking a league against its format.
+ESPN_SCORING_IDS = {53: "receptions", 4: "passing_tds", 20: "passing_interceptions",
+                    25: "rushing_tds", 43: "receiving_tds"}
 
 
 def _norm_name(name: str) -> str:
@@ -80,9 +178,13 @@ def league_from_espn(espn, players: pd.DataFrame, season: int) -> tuple[League, 
             pids.append(gsis)
             if (getattr(pl, "injuryStatus", None) or "") in UNAVAILABLE_STATUSES:
                 out_now.add(gsis)
+        owner = (getattr(t, "owners", None) or [{}])[0] or {}
         teams.append(Team(team_id=str(t.team_id), name=t.team_name, player_ids=pids,
                           wins=t.wins, losses=t.losses, ties=t.ties,
-                          points_for=float(t.points_for)))
+                          points_for=float(t.points_for),
+                          owner=owner.get("displayName") or " ".join(
+                              x for x in (owner.get("firstName"), owner.get("lastName")) if x),
+                          owner_id=str(owner.get("id") or "")))
 
     # Each team's schedule lists its opponent per matchup period; dedupe pairs.
     schedule, seen = [], set()
@@ -109,6 +211,13 @@ def league_from_espn(espn, players: pd.DataFrame, season: int) -> tuple[League, 
         playoff_teams=s.playoff_team_count, teams=teams, schedule=schedule, slots=slots,
         tiebreaker=tiebreak, unavailable_now=out_now,
     )
+    # ESPN scoring items: {statId: points}. 53 is receptions; a league that lists scoring
+    # items but not 53 gives 0 per catch (standard). No items at all: we can't tell.
+    items = {int(x["id"]): float(x.get("points") or 0)
+             for x in getattr(s, "scoring_format", None) or [] if "id" in x}
+    league.scoring_format = nearest_format(items.get(53, 0.0)) if items else DEFAULT_FORMAT
+    league.notes = scoring_notes({f: items[i] for i, f in ESPN_SCORING_IDS.items() if i in items},
+                                 league.scoring_format)
     return league, unmatched
 
 
@@ -116,12 +225,22 @@ def demo_league(book: dict, season: int, n_teams: int = 8, reg_weeks: int = 16,
                 playoff_teams: int = 4, seed: int = 7) -> League:
     """A fake 8-team league for demos/screenshots (LEAGUE_PLATFORM=demo).
 
-    Teams snake-draft real players by projection; past results are random but seeded.
+    Teams snake-draft real players by their average projection over the remaining weeks,
+    the way a manager values players, and start the best lineup by that same average ("set
+    it and forget it"). So this week's matchups and byes give the Advisor real start/sit
+    swaps, as in a real league. Roster rules match a typical Sleeper league (7 bench spots,
+    1 IR spot). Past results are random but seeded.
     """
     import numpy as np
+
+    from ffproj.simulate.engine import assign_slots
     rng = np.random.default_rng(seed)
     current = min(book)
-    pool = book[current].sort_values("mean", ascending=False)
+    # Everyone with a remaining game (a player on bye this week still gets drafted).
+    value = pd.concat([df["mean"] for df in book.values()], axis=1).mean(axis=1)
+    position = pd.concat([df["position"] for df in book.values()]).groupby(level=0).first()
+    pool = pd.DataFrame({"position": position, "value": value}).sort_values(
+        "value", ascending=False, kind="stable")
     need = {"QB": 2, "RB": 5, "WR": 5, "TE": 2, "K": 1, "DEF": 1}
     rosters: list[list[str]] = [[] for _ in range(n_teams)]
     counts = [dict.fromkeys(need, 0) for _ in range(n_teams)]
@@ -143,6 +262,18 @@ def demo_league(book: dict, season: int, n_teams: int = 8, reg_weeks: int = 16,
         rnd += 1
     names = ["Gridiron Gurus", "Fourth & Long", "Hail Mary Heroes", "Blitz Brigade",
              "The Audibles", "End Zone Elite", "Pick Six Pack", "Red Zone Rebels"]
+    managers = ["gurus_gm", "longshot", "hailmary22", "blitzer", "audible_al", "endzone",
+                "pick6pat", "redzone_rx"]
+    starter_slots = [s for s, n in DEFAULT_SLOTS.items() for _ in range(n)]
+
+    def lineup(roster: list[str]) -> list:
+        """Starters in starter_slots order, picked by season-long value."""
+        assigned = assign_slots([(float(value[p]), position[p], p) for p in roster],
+                                DEFAULT_SLOTS)
+        by_slot: dict[str, list[str]] = {}
+        for slot, pid in assigned:
+            by_slot.setdefault(slot, []).append(pid)
+        return [by_slot[s].pop(0) if by_slot.get(s) else None for s in starter_slots]
     ids = [str(i + 1) for i in range(n_teams)]
     schedule = []
     for w in range(1, reg_weeks + 1):  # circle-method round robin, repeated
@@ -159,12 +290,15 @@ def demo_league(book: dict, season: int, n_teams: int = 8, reg_weeks: int = 16,
             pf[m.team_b] += sb
             wins[m.team_a if sa > sb else m.team_b] += 1
     teams = [Team(ids[i], names[i % len(names)], rosters[i], wins=wins[ids[i]],
-                  losses=played - wins[ids[i]], points_for=round(pf[ids[i]], 1))
+                  losses=played - wins[ids[i]], points_for=round(pf[ids[i]], 1),
+                  owner=managers[i % len(managers)], starters=lineup(rosters[i]),
+                  roster_size=len(rosters[i]))
              for i in range(n_teams)]
     return League(name="Demo League", season=season, current_week=current,
                   regular_season_weeks=max(reg_weeks, current), playoff_teams=playoff_teams,
                   teams=teams, schedule=schedule,
-                  playoff_weeks=[max(reg_weeks, current) + 1, max(reg_weeks, current) + 2])
+                  playoff_weeks=[max(reg_weeks, current) + 1, max(reg_weeks, current) + 2],
+                  starter_slots=starter_slots, bench_slots=7, ir_slots=1)
 
 
 # ----------------------------------------------------------------------------- Sleeper
@@ -245,7 +379,8 @@ def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
         pf = float(st.get("fpts", 0)) + float(st.get("fpts_decimal", 0)) / 100
         teams.append(Team(tid, name, pids, wins=int(st.get("wins", 0)),
                           losses=int(st.get("losses", 0)), ties=int(st.get("ties", 0)),
-                          points_for=round(pf, 2), owner=owner, starters=starters,
+                          points_for=round(pf, 2), owner=owner,
+                          owner_id=str(r.get("owner_id") or ""), starters=starters,
                           reserve=reserve_ids,
                           roster_size=n_players - len(reserve) - len(taxi)))
 
@@ -286,25 +421,34 @@ def league_from_sleeper(league: dict, rosters: list[dict], users: list[dict],
         trade_deadline=None if deadline in (None, 0, 99) else int(deadline),
     )
     scoring = league.get("scoring_settings") or {}
-    rules = get_settings().scoring
-    lg.notes = []
-    for key, field_name in SLEEPER_SCORING_KEYS.items():
-        ours = getattr(rules, field_name)
-        if key in scoring and abs(float(scoring[key]) - ours) > 1e-9:
-            lg.notes.append(f"League scores {key}={scoring[key]} but projections assume {ours}")
+    lg.scoring_format = nearest_format(float(scoring.get("rec") or 0.0))
+    lg.notes = scoring_notes({f: scoring[k] for k, f in SLEEPER_SCORING_KEYS.items()
+                              if k in scoring}, lg.scoring_format)
+    if float(scoring.get("bonus_rec_te") or 0):
+        lg.notes.append(f"TE premium (+{float(scoring['bonus_rec_te']):g} per TE reception) "
+                        "isn't in the projections.")
     return lg, unmatched
+
+
+def _sleeper_get(client, path: str):
+    """GET a Sleeper API path. Network trouble becomes a LeagueError (502)."""
+    import httpx
+    try:
+        r = client.get(path)
+        r.raise_for_status()
+        return r.json()
+    except (httpx.HTTPError, ValueError) as e:  # ValueError: a body that isn't JSON
+        raise LeagueError(f"Sleeper didn't answer ({e.__class__.__name__}); try again.") from e
 
 
 def fetch_sleeper(league_id: str, players: pd.DataFrame) -> tuple[League, list[dict]]:
     import httpx
     with httpx.Client(base_url=SLEEPER_API, timeout=15) as c:
         def get(path):
-            r = c.get(path)
-            r.raise_for_status()
-            return r.json()
+            return _sleeper_get(c, path)
         league = get(f"/league/{league_id}")
         if league is None:
-            raise RuntimeError(f"Sleeper league {league_id} not found")
+            raise LeagueNotFound(f"No Sleeper league with ID {league_id}.")
         rosters = get(f"/league/{league_id}/rosters")
         users = get(f"/league/{league_id}/users")
         state = get("/state/nfl")
@@ -332,30 +476,95 @@ def _directory_gsis() -> dict[str, str]:
 
 # ----------------------------------------------------------------------------- dispatch
 
-_cache: dict = {}
+def fetch_espn(league_id: str, players: pd.DataFrame, season: int,
+               espn_s2: str | None = None, swid: str | None = None
+               ) -> tuple[League, list[dict]]:
+    """A public ESPN league (or a private one, given its owner's cookies)."""
+    from espn_api.football import League as EspnLeague
+    from espn_api.requests.espn_requests import ESPNAccessDenied, ESPNInvalidLeague
+    try:
+        espn = EspnLeague(league_id=int(league_id), year=season, espn_s2=espn_s2, swid=swid)
+    except ESPNAccessDenied as e:
+        raise LeaguePrivate(f"ESPN league {league_id} is private. Ask the league manager to "
+                            "make it viewable to the public (League settings), or use "
+                            "Sleeper.") from e
+    except ESPNInvalidLeague as e:
+        raise LeagueNotFound(f"No ESPN league with ID {league_id} for {season}.") from e
+    except Exception as e:  # network, ESPN outages, unexpected payloads
+        raise LeagueError(f"ESPN didn't answer ({e.__class__.__name__}); try again.") from e
+    return league_from_espn(espn, players, season)
+
+
+CACHE_SIZE = 64  # most recently used leagues kept in memory
+_cache: OrderedDict = OrderedDict()
 
 
 def fetch_league(players: pd.DataFrame, settings: Settings | None = None,
-                 season: int | None = None, ttl_seconds: int = 600) -> tuple[League, list]:
-    """Fetch the configured league, cached in memory for `ttl_seconds`."""
+                 season: int | None = None, ttl_seconds: int = 600, key: str | None = None
+                 ) -> tuple[League, list]:
+    """Fetch a league by key (default: the site's own league), cached for `ttl_seconds`.
+
+    Raises RuntimeError when no key is given and no league is configured, and LeagueError
+    (with an HTTP status) when a league can't be loaded.
+    """
     settings = settings or get_settings()
-    if not settings.league_id:
+    own = default_league_key(settings)
+    key = key or own
+    if not key:
         raise RuntimeError("LEAGUE_ID is not set (see .env.example)")
+    platform, league_id = parse_league_key(key)
+    key = f"{platform}:{league_id}"
     if season is None:
         import nflreadpy as nfl
         season = nfl.get_current_season()
-    key = (settings.league_platform, settings.league_id, season)
-    if key in _cache and time.time() - _cache[key][0] < ttl_seconds:
-        return _cache[key][1]
+    ck = (key, season)
+    if ck in _cache and time.time() - _cache[ck][0] < ttl_seconds:
+        _cache.move_to_end(ck)
+        return _cache[ck][1]
 
-    if settings.league_platform == "sleeper":
-        result = fetch_sleeper(settings.league_id, players)
-    elif settings.league_platform == "espn":
-        from espn_api.football import League as EspnLeague
-        espn = EspnLeague(league_id=int(settings.league_id), year=season,
-                          espn_s2=settings.espn_s2 or None, swid=settings.espn_swid or None)
-        result = league_from_espn(espn, players, season)
+    if platform == "sleeper":
+        result = fetch_sleeper(league_id, players)
     else:
-        raise RuntimeError(f"unsupported LEAGUE_PLATFORM {settings.league_platform!r}")
-    _cache[key] = (time.time(), result)
+        # Cookies from .env only ever go to the site's own league.
+        mine = key == own
+        result = fetch_espn(league_id, players, season,
+                            espn_s2=(settings.espn_s2 or None) if mine else None,
+                            swid=(settings.espn_swid or None) if mine else None)
+    result[0].key = key
+    _cache[ck] = (time.time(), result)
+    _cache.move_to_end(ck)
+    while len(_cache) > CACHE_SIZE:
+        _cache.popitem(last=False)
     return result
+
+
+_USERNAME = re.compile(r"^[\w.-]{1,40}$")
+
+
+def sleeper_user_leagues(username: str, season: int | None = None) -> dict:
+    """A Sleeper user's NFL leagues for a season: {user, season, leagues: [...]}, each league
+    with its key and scoring format, so the UI can list them before loading one."""
+    import httpx
+    username = username.strip()
+    if not _USERNAME.match(username):
+        raise BadLeagueKey("That doesn't look like a Sleeper username.")
+    with httpx.Client(base_url=SLEEPER_API, timeout=15) as c:
+        user = _sleeper_get(c, f"/user/{username}")  # safe: checked against _USERNAME
+        if not user:
+            raise LeagueNotFound(f"No Sleeper user named {username!r}.")
+        if season is None:
+            state = _sleeper_get(c, "/state/nfl") or {}
+            season = int(state.get("league_season") or state.get("season"))
+        leagues = _sleeper_get(c, f"/user/{user['user_id']}/leagues/nfl/{season}") or []
+    return {
+        "user": {"user_id": str(user["user_id"]), "display_name": user.get("display_name")
+                 or username},
+        "season": season,
+        "leagues": [{
+            "key": f"sleeper:{lg['league_id']}", "league_id": str(lg["league_id"]),
+            "name": lg.get("name") or "Sleeper league", "season": int(lg.get("season") or season),
+            "teams": int(lg.get("total_rosters") or 0), "status": lg.get("status"),
+            "scoring_format": nearest_format(
+                float((lg.get("scoring_settings") or {}).get("rec") or 0.0)),
+        } for lg in leagues],
+    }

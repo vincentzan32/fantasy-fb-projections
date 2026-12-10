@@ -78,6 +78,12 @@ def test_demo_league_is_valid_and_deterministic():
     assert all(len(t.player_ids) == 16 for t in a.teams)
     assert len({p for t in a.teams for p in t.player_ids}) == 8 * 16  # nobody drafted twice
     assert [t.wins for t in a.teams] == [t.wins for t in b.teams]
+    # Sleeper-like: a set lineup from each roster, bench and IR rules, manager names.
+    assert a.max_active == 16 and a.ir_slots == 1
+    for t in a.teams:
+        assert len(t.starters) == len(a.starter_slots) == 9
+        assert all(p in t.player_ids for p in t.starters if p)
+        assert t.owner and t.starters == [x for x in b.team(t.team_id).starters]
     assert all(t.wins + t.losses == 13 for t in a.teams)
     odds = playoff_odds(a, book, n_sims=500, seed=0)
     assert odds["playoff_prob"].sum() == pytest.approx(4)
@@ -121,8 +127,75 @@ def test_sleeper_conversion():
     assert a.roster_size == 3  # 4 players, 1 in an IR slot (the unmatched one still counts)
     assert lg.ir_slots == 2 and lg.bench_slots == 2 and lg.max_active == 12  # 10 starters + 2 BN
     assert lg.trade_deadline == 13 and not lg.trades_open
-    # pass_int=-1 matches the configured league scoring, so only the half-PPR is flagged
-    assert lg.notes == ["League scores rec=0.5 but projections assume 1.0"]
+    assert (a.owner_id, b.owner_id) == ("u1", "u2")
+    # rec=0.5 picks the half-PPR projections; pass_td/pass_int match them, so no notes.
+    assert lg.scoring_format == "half" and lg.notes == []
+
+
+def test_sleeper_scoring_notes_for_what_the_format_misses():
+    from ffproj.ingest.league import league_from_sleeper
+
+    players = PLAYERS.assign(sleeper_id=["4984", "7547", "9509", "17", "DET"])
+    league = {"name": "6pt", "season": "2026", "settings": {"playoff_week_start": 15},
+              "roster_positions": ["QB"],
+              "scoring_settings": {"rec": 0.0, "pass_td": 6.0, "bonus_rec_te": 0.5}}
+    lg, _ = league_from_sleeper(league, [], [], {}, 14, players)
+    assert lg.scoring_format == "std"
+    assert lg.notes == ["Passing TDs: your league scores 6, projections assume 4.",
+                        "TE premium (+0.5 per TE reception) isn't in the projections."]
+
+
+def test_espn_scoring_and_owner():
+    espn = _espn()
+    espn.teams[0].owners = [{"id": "{ABC}", "displayName": "vz"}]
+    espn.teams[1].owners = [{"id": "{DEF}", "firstName": "Bo", "lastName": "Ng"}]
+    espn.settings.scoring_format = [{"id": 53, "points": 0.5}, {"id": 4, "points": 6},
+                                    {"id": 20, "points": -2}]
+    league, _ = league_from_espn(espn, PLAYERS, 2026)
+    assert (league.team("1").owner, league.team("1").owner_id) == ("vz", "{ABC}")
+    assert league.team("2").owner == "Bo Ng"
+    assert league.scoring_format == "half"
+    assert league.notes == ["Passing TDs: your league scores 6, projections assume 4.",
+                            "Interceptions: your league scores -2, projections assume -1."]
+    # Scoring items without receptions mean 0 per catch; no items at all means unknown.
+    espn.settings.scoring_format = [{"id": 4, "points": 4}]
+    assert league_from_espn(espn, PLAYERS, 2026)[0].scoring_format == "std"
+    del espn.settings.scoring_format
+    assert league_from_espn(espn, PLAYERS, 2026)[0].scoring_format == "ppr"
+
+
+@pytest.mark.parametrize("key,expected", [
+    ("sleeper:1402335382120476672", ("sleeper", "1402335382120476672")),
+    (" ESPN:12345 ", ("espn", "12345")), ("demo", ("demo", "")),
+])
+def test_parse_league_key(key, expected):
+    from ffproj.ingest.league import parse_league_key
+    assert parse_league_key(key) == expected
+
+
+@pytest.mark.parametrize("key", ["yahoo:1", "sleeper:", "sleeper:12a", "espn:1/../x",
+                                 "sleeper:" + "1" * 26, ""])
+def test_parse_league_key_rejects(key):
+    from ffproj.ingest.league import BadLeagueKey, parse_league_key
+    with pytest.raises(BadLeagueKey):
+        parse_league_key(key)
+
+
+def test_nearest_format_and_rules():
+    from ffproj.config import format_rules, nearest_format
+    assert [nearest_format(x) for x in (1.0, 0.5, 0.0, 0.75, 0.25, 1.5, -1)] == \
+        ["ppr", "half", "std", "ppr", "half", "ppr", "std"]  # ties go to more PPR
+    assert format_rules("half").receptions == 0.5
+    assert format_rules("std").passing_interceptions == format_rules("ppr").passing_interceptions
+
+
+def test_default_league_key():
+    from ffproj.config import Settings
+    from ffproj.ingest.league import default_league_key
+    assert default_league_key(Settings(league_platform="sleeper", league_id="42")) == \
+        "sleeper:42"
+    assert default_league_key(Settings(league_platform="demo", league_id="")) == "demo"
+    assert default_league_key(Settings(league_platform="sleeper", league_id="")) is None
 
 
 def test_demo_league_without_kickers_still_terminates():

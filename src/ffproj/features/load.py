@@ -1,11 +1,11 @@
 """Read the tables feature engineering needs from Postgres into DataFrames."""
 
-from dataclasses import dataclass
-from functools import cached_property
+from dataclasses import dataclass, field
 
 import pandas as pd
 from sqlalchemy import Engine
 
+from ffproj.config import DEFAULT_FORMAT
 from ffproj.features.build import prepare_history
 
 
@@ -16,10 +16,17 @@ class Tables:
     games: pd.DataFrame
     players: pd.DataFrame
     roster_weeks: pd.DataFrame
+    _history: dict = field(default_factory=dict, repr=False)
 
-    @cached_property
+    def history_for(self, fmt: str = DEFAULT_FORMAT) -> pd.DataFrame:
+        """Prepared history with points in scoring format `fmt` (built once per format)."""
+        if fmt not in self._history:
+            self._history[fmt] = prepare_history(self.player_weeks, self.snaps, fmt)
+        return self._history[fmt]
+
+    @property
     def history(self) -> pd.DataFrame:
-        return prepare_history(self.player_weeks, self.snaps)
+        return self.history_for(DEFAULT_FORMAT)
 
 
 def load_tables(engine: Engine) -> Tables:

@@ -56,7 +56,12 @@ class StartSit(BaseModel):
     n_sims: int
 
 
+# "sleeper:<id>", "espn:<id>" or "demo"; omitted = the site's own league.
+LEAGUE_KEY_DOC = "League key: sleeper:<id>, espn:<id> or demo (default: the site's league)"
+
+
 class TradeRequest(BaseModel):
+    league: str | None = Field(None, max_length=40, description=LEAGUE_KEY_DOC)
     team_a: str
     team_b: str
     a_gives: list[str] = Field(min_length=1)
@@ -124,6 +129,8 @@ class RosterPlayer(BaseModel):
 class LeagueTeam(BaseModel):
     team_id: str
     name: str
+    owner: str | None = None       # manager's display name
+    owner_id: str | None = None    # platform user id (to find "my team" after connecting)
     wins: int
     losses: int
     ties: int
@@ -132,6 +139,10 @@ class LeagueTeam(BaseModel):
 
 
 class LeagueInfo(BaseModel):
+    key: str                       # e.g. "sleeper:1402335382120476672"
+    platform: str                  # sleeper | espn | demo
+    scoring_format: str            # ppr | half | std: which projections this league uses
+    scoring_label: str             # "full PPR", "half PPR", "standard"
     name: str
     season: int
     current_week: int
@@ -143,12 +154,32 @@ class LeagueInfo(BaseModel):
     notes: list[str] = []
 
 
+class OwnerTeam(BaseModel):
+    team_id: str
+    name: str
+    owner: str | None = None
+    owner_id: str | None = None
+
+
+class Owners(BaseModel):
+    """Who rosters whom, for labelling players across the app."""
+    league: str
+    key: str
+    platform: str                 # sleeper | espn | demo
+    scoring_format: str           # ppr | half | std
+    my_team_id: str | None        # the team MY_TEAM names (first team if unset)
+    teams: list[OwnerTeam]
+    owners: dict[str, str]        # player_id -> team_id (free agents are absent)
+
+
 class Meta(BaseModel):
     season: int
     next_week: int
     model_version: str | None
     projections_updated: str | None
     league_configured: bool
+    default_league: str | None = None   # the site's own league key, if one is configured
+    scoring_formats: list[str] = []     # formats with stored projections (ppr, half, std)
 
 
 # --------------------------------------------------------------------------- advisor
@@ -343,6 +374,7 @@ class AdvisorReport(BaseModel):
     trades: TradeAdvice
     notes: list[str]
     projection_version: str | None = None
+    scoring_format: str | None = None  # which projections (ppr | half | std) it used
     generated_at: str | None = None
     seconds: float | None = None       # time it took to compute (before caching)
 
@@ -358,6 +390,7 @@ class ChatTurn(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    league: str | None = Field(None, max_length=40, description=LEAGUE_KEY_DOC)
     team_id: str
     message: str = Field(min_length=1, max_length=1000)
     history: list[ChatTurn] = Field(default_factory=list, max_length=20)
@@ -373,3 +406,26 @@ class ChatResponse(BaseModel):
     tools_used: list[ToolUse]
     provider: str
     model: str
+
+
+# --------------------------------------------------------------------------- connect
+class SleeperUser(BaseModel):
+    user_id: str
+    display_name: str
+
+
+class ConnectLeague(BaseModel):
+    key: str
+    league_id: str
+    name: str
+    season: int
+    teams: int
+    status: str | None = None
+    scoring_format: str
+
+
+class SleeperLeagues(BaseModel):
+    """A Sleeper user's NFL leagues, so the UI can offer them before loading one."""
+    user: SleeperUser
+    season: int
+    leagues: list[ConnectLeague]
