@@ -4,7 +4,8 @@
 
 `history` is provider-neutral:
     {"role": "user", "text": str}
-    {"role": "assistant", "text": str, "tool_calls": [ToolCall], "raw": <native>, "provider": name}
+    {"role": "assistant", "text": str, "tool_calls": [ToolCall], "raw": <native>, "provider": name,
+     "model": the model that produced it}
     {"role": "tool", "results": [(ToolCall, dict)]}
 
 An assistant turn keeps the provider's own response object in `raw`, and the same provider
@@ -12,7 +13,8 @@ replays it unchanged. Both APIs want their tool-call turns (with thought signatu
 blocks) passed back as they came; rebuilding them from text would lose that.
 
 Providers:
-    gemini     google-genai SDK, model from GEMINI_MODEL (default below)
+    gemini     google-genai SDK, model from GEMINI_MODEL (default below), falling back to
+               GEMINI_FALLBACK_MODELS when it's overloaded
     anthropic  anthropic SDK, model from ANTHROPIC_MODEL (default below)
     fake       deterministic, no network: for tests and the Playwright run
 """
@@ -57,6 +59,7 @@ class Turn:
     text: str
     tool_calls: list[ToolCall] = field(default_factory=list)
     raw: Any = None
+    model: str | None = None  # the model that answered (may be a fallback)
 
 
 class Provider(Protocol):
@@ -75,10 +78,20 @@ def _result_dict(r) -> dict:
 class GeminiProvider:
     name = "gemini"
 
-    def __init__(self, api_key: str, model: str = ""):
+    def __init__(self, api_key: str, model: str = "", fallbacks: list[str] | tuple = ()):
         from google import genai  # imported lazily: only needed when chat is used
         self.model = model or GEMINI_DEFAULT_MODEL
+        self.fallbacks = [m for m in dict.fromkeys(fallbacks) if m and m != self.model]
         self.client = genai.Client(api_key=api_key)
+
+    def models_for(self, history: list[dict]) -> list[str]:
+        """Models to try, in order. Once a question has a Gemini tool-call turn, its follow-up
+        stays on the model that made it: the replayed turn carries that model's thought
+        signatures, which another model may reject."""
+        for h in history:
+            if h["role"] == "assistant" and h.get("provider") == "gemini" and h.get("model"):
+                return [h["model"]]
+        return [self.model, *self.fallbacks]
 
     @staticmethod
     def contents(history: list[dict]) -> list:
@@ -112,24 +125,29 @@ class GeminiProvider:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             temperature=0.2,
         )
-        try:
-            resp = self.client.models.generate_content(model=self.model,
-                                                       contents=self.contents(history),
-                                                       config=config)
-        except errors.APIError as e:
-            if e.code in (429, 503):
-                raise LLMBusy(BUSY_MESSAGE) from e
-            raise LLMError(f"Gemini error {e.code}: {e.message}") from e
-        except Exception as e:  # network
-            raise LLMError(f"Gemini request failed: {e}") from e
+        contents = self.contents(history)
+        models = self.models_for(history)
+        for i, model in enumerate(models):
+            try:
+                resp = self.client.models.generate_content(model=model, contents=contents,
+                                                           config=config)
+                break
+            except errors.APIError as e:
+                if e.code in (429, 503):  # rate limited / overloaded: next model, else busy
+                    if i + 1 < len(models):
+                        continue
+                    raise LLMBusy(BUSY_MESSAGE) from e
+                raise LLMError(f"Gemini error {e.code}: {e.message}") from e
+            except Exception as e:  # network
+                raise LLMError(f"Gemini request failed: {e}") from e
         if not resp.candidates or resp.candidates[0].content is None:
-            return Turn(text="")
+            return Turn(text="", model=model)
         content = resp.candidates[0].content
         parts = content.parts or []
         text = "".join(p.text for p in parts if p.text and not getattr(p, "thought", False))
         calls = [ToolCall(p.function_call.name, dict(p.function_call.args or {}),
                           p.function_call.id) for p in parts if p.function_call]
-        return Turn(text=text.strip(), tool_calls=calls, raw=content)
+        return Turn(text=text.strip(), tool_calls=calls, raw=content, model=model)
 
 
 # --------------------------------------------------------------------------- Claude
@@ -265,7 +283,8 @@ def get_provider(settings) -> Provider:
     if kind == "gemini":
         if not settings.gemini_api_key:
             raise LLMNotConfigured("Chat isn't set up: add GEMINI_API_KEY to .env.")
-        return GeminiProvider(settings.gemini_api_key, settings.gemini_model)
+        fallbacks = [m.strip() for m in settings.gemini_fallback_models.split(",")]
+        return GeminiProvider(settings.gemini_api_key, settings.gemini_model, fallbacks)
     if kind == "anthropic":
         if not settings.anthropic_api_key:
             raise LLMNotConfigured("Chat isn't set up: add ANTHROPIC_API_KEY to .env.")
