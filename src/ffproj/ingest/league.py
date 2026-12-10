@@ -116,12 +116,22 @@ def demo_league(book: dict, season: int, n_teams: int = 8, reg_weeks: int = 16,
                 playoff_teams: int = 4, seed: int = 7) -> League:
     """A fake 8-team league for demos/screenshots (LEAGUE_PLATFORM=demo).
 
-    Teams snake-draft real players by projection; past results are random but seeded.
+    Teams snake-draft real players by their average projection over the remaining weeks,
+    the way a manager values players, and start the best lineup by that same average ("set
+    it and forget it"). So this week's matchups and byes give the Advisor real start/sit
+    swaps, as in a real league. Roster rules match a typical Sleeper league (7 bench spots,
+    1 IR spot). Past results are random but seeded.
     """
     import numpy as np
+
+    from ffproj.simulate.engine import assign_slots
     rng = np.random.default_rng(seed)
     current = min(book)
-    pool = book[current].sort_values("mean", ascending=False)
+    # Everyone with a remaining game (a player on bye this week still gets drafted).
+    value = pd.concat([df["mean"] for df in book.values()], axis=1).mean(axis=1)
+    position = pd.concat([df["position"] for df in book.values()]).groupby(level=0).first()
+    pool = pd.DataFrame({"position": position, "value": value}).sort_values(
+        "value", ascending=False, kind="stable")
     need = {"QB": 2, "RB": 5, "WR": 5, "TE": 2, "K": 1, "DEF": 1}
     rosters: list[list[str]] = [[] for _ in range(n_teams)]
     counts = [dict.fromkeys(need, 0) for _ in range(n_teams)]
@@ -143,6 +153,18 @@ def demo_league(book: dict, season: int, n_teams: int = 8, reg_weeks: int = 16,
         rnd += 1
     names = ["Gridiron Gurus", "Fourth & Long", "Hail Mary Heroes", "Blitz Brigade",
              "The Audibles", "End Zone Elite", "Pick Six Pack", "Red Zone Rebels"]
+    managers = ["gurus_gm", "longshot", "hailmary22", "blitzer", "audible_al", "endzone",
+                "pick6pat", "redzone_rx"]
+    starter_slots = [s for s, n in DEFAULT_SLOTS.items() for _ in range(n)]
+
+    def lineup(roster: list[str]) -> list:
+        """Starters in starter_slots order, picked by season-long value."""
+        assigned = assign_slots([(float(value[p]), position[p], p) for p in roster],
+                                DEFAULT_SLOTS)
+        by_slot: dict[str, list[str]] = {}
+        for slot, pid in assigned:
+            by_slot.setdefault(slot, []).append(pid)
+        return [by_slot[s].pop(0) if by_slot.get(s) else None for s in starter_slots]
     ids = [str(i + 1) for i in range(n_teams)]
     schedule = []
     for w in range(1, reg_weeks + 1):  # circle-method round robin, repeated
@@ -159,12 +181,15 @@ def demo_league(book: dict, season: int, n_teams: int = 8, reg_weeks: int = 16,
             pf[m.team_b] += sb
             wins[m.team_a if sa > sb else m.team_b] += 1
     teams = [Team(ids[i], names[i % len(names)], rosters[i], wins=wins[ids[i]],
-                  losses=played - wins[ids[i]], points_for=round(pf[ids[i]], 1))
+                  losses=played - wins[ids[i]], points_for=round(pf[ids[i]], 1),
+                  owner=managers[i % len(managers)], starters=lineup(rosters[i]),
+                  roster_size=len(rosters[i]))
              for i in range(n_teams)]
     return League(name="Demo League", season=season, current_week=current,
                   regular_season_weeks=max(reg_weeks, current), playoff_teams=playoff_teams,
                   teams=teams, schedule=schedule,
-                  playoff_weeks=[max(reg_weeks, current) + 1, max(reg_weeks, current) + 2])
+                  playoff_weeks=[max(reg_weeks, current) + 1, max(reg_weeks, current) + 2],
+                  starter_slots=starter_slots, bench_slots=7, ir_slots=1)
 
 
 # ----------------------------------------------------------------------------- Sleeper

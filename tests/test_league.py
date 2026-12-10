@@ -78,6 +78,12 @@ def test_demo_league_is_valid_and_deterministic():
     assert all(len(t.player_ids) == 16 for t in a.teams)
     assert len({p for t in a.teams for p in t.player_ids}) == 8 * 16  # nobody drafted twice
     assert [t.wins for t in a.teams] == [t.wins for t in b.teams]
+    # Sleeper-like: a set lineup from each roster, bench and IR rules, manager names.
+    assert a.max_active == 16 and a.ir_slots == 1
+    for t in a.teams:
+        assert len(t.starters) == len(a.starter_slots) == 9
+        assert all(p in t.player_ids for p in t.starters if p)
+        assert t.owner and t.starters == [x for x in b.team(t.team_id).starters]
     assert all(t.wins + t.losses == 13 for t in a.teams)
     odds = playoff_odds(a, book, n_sims=500, seed=0)
     assert odds["playoff_prob"].sum() == pytest.approx(4)

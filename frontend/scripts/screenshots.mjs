@@ -1,0 +1,107 @@
+// Regenerate the README screenshots in docs/screenshots/.  Usage: npm run screenshots
+//
+// Uses demo mode (LEAGUE_PLATFORM=demo): a fake 8-team league drafted from real players and
+// projections, so no real managers' names end up in the README. Starts its own API (:8002,
+// fake LLM provider) and a production build served by `vite preview` (:5175), so it doesn't
+// disturb the dev servers. Needs Postgres with projections loaded.
+
+import { execSync, spawn } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium } from '@playwright/test'
+
+const win = process.platform === 'win32'
+const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const root = path.resolve(frontend, '..')
+const outDir = path.join(root, 'docs', 'screenshots')
+const python = process.env.E2E_PYTHON
+  ?? path.join(root, '.venv', win ? 'Scripts/python.exe' : 'bin/python')
+const API = 8002
+const WEB = 5175
+const dist = 'node_modules/.shots-dist'
+const api = (p) => fetch(`http://localhost:${API}${p}`).then((r) => r.json())
+
+const procs = []
+function start(cmd, args, opts) {
+  // npx is a .cmd on Windows, which needs a shell; pass it one command string there.
+  const p = opts.shell ? spawn([cmd, ...args].join(' '), { stdio: 'ignore', ...opts })
+    : spawn(cmd, args, { stdio: 'ignore', ...opts })
+  procs.push(p)
+  return p
+}
+function stopAll() {
+  for (const p of procs) {
+    try {
+      if (win) execSync(`taskkill /pid ${p.pid} /T /F`, { stdio: 'ignore' })
+      else p.kill('SIGTERM')
+    } catch { /* already gone */ }
+  }
+}
+async function waitFor(url, ms = 90_000) {
+  const t0 = Date.now()
+  for (;;) {
+    try {
+      if ((await fetch(url)).ok) return
+    } catch { /* not up yet */ }
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${url}`)
+    await new Promise((r) => setTimeout(r, 500))
+  }
+}
+
+async function main() {
+  console.log('building…')
+  execSync(`npx vite build --outDir ${dist} --emptyOutDir`,
+    { cwd: frontend, stdio: 'inherit', env: { ...process.env, VITE_API_URL: '' } })
+  start(python, ['-m', 'uvicorn', 'ffproj.api.main:app', '--port', String(API)],
+    { cwd: root, env: { ...process.env, LEAGUE_PLATFORM: 'demo', LLM_PROVIDER: 'fake' } })
+  start('npx', ['vite', 'preview', '--outDir', dist, '--port', String(WEB), '--strictPort'],
+    { cwd: frontend, shell: true, env: { ...process.env, API_PROXY_TARGET: `http://localhost:${API}` } })
+  await waitFor(`http://localhost:${API}/health`)
+  await waitFor(`http://localhost:${WEB}/`)
+
+  // Pick subjects from the data, so the script keeps working as projections change.
+  // The Advisor shot: of the three likeliest champions, the one with the most lineup swaps.
+  const odds = await api('/league/playoff-odds?n_sims=4000')
+  const top = [...odds.teams].sort((a, b) => (b.champion_prob ?? 0) - (a.champion_prob ?? 0)).slice(0, 3)
+  let contender = top[0]
+  let most = -1
+  for (const t of top) {
+    const swaps = (await api(`/advisor/${t.team_id}`)).start_sit.swaps.length
+    if (swaps > most) [contender, most] = [t, swaps]
+  }
+  const [wr] = await api('/projections?position=WR&limit=1')
+  const rbs = await api('/projections?position=RB&limit=10')
+  const wrs = await api('/projections?position=WR&limit=10')
+  // A close call (about 1.5 points apart) reads better than a lopsided one or a dead heat.
+  const off = ([a, b]) => Math.abs(Math.abs(a.mean - b.mean) - 1.5)
+  let pair = [wrs[2], rbs[2]]
+  for (const a of wrs) for (const b of rbs) if (off([a, b]) < off(pair)) pair = [a, b]
+
+  const shots = [
+    { file: 'rankings.png', url: '/', h: 1100, wait: '[data-testid=owner-tag]' },
+    { file: 'player.png', url: `/player/${wr.player_id}`, h: 1100, wait: '[data-testid=owner-tag]' },
+    { file: 'startsit.png', url: `/start-sit?a=${pair[0].player_id}&b=${pair[1].player_id}`, h: 800, wait: 'text=Wins the matchup in' },
+    { file: 'playoffs.png', url: '/playoffs', h: 900, wait: 'table tbody tr' },
+    { file: 'advisor.png', url: `/advisor?team=${contender.team_id}`, h: 1300, wait: '[data-testid=advisor-report]' },
+  ]
+  const browser = await chromium.launch({ channel: process.env.E2E_CHANNEL ?? 'msedge' })
+  try {
+    for (const s of shots) {
+      const page = await browser.newPage({ viewport: { width: 1280, height: s.h }, colorScheme: 'light' })
+      await page.goto(`http://localhost:${WEB}${s.url}`)
+      await page.locator(s.wait).first().waitFor({ timeout: 120_000 })
+      await page.waitForTimeout(800) // let transitions settle
+      await page.screenshot({ path: path.join(outDir, s.file) })
+      await page.close()
+      console.log('saved', s.file)
+    }
+  } finally {
+    await browser.close()
+  }
+}
+
+main().then(stopAll, (e) => {
+  stopAll()
+  console.error(e)
+  process.exit(1)
+})

@@ -247,10 +247,16 @@ login credentials, so keep them out of git.
 
 ## Screenshots
 
+**Advisor:** lineup swaps, waiver adds, K/DEF streams, IR stashes and trade ideas for one
+team, each judged by re-simulating the season, with a chat panel that explains them.
+
+![Advisor](docs/screenshots/advisor.png)
+
 | Player detail | Start / sit |
 |---|---|
 | ![Player](docs/screenshots/player.png) | ![Start/sit](docs/screenshots/startsit.png) |
 
 ![Playoff odds](docs/screenshots/playoffs.png)
 
-_Screenshots use demo mode: a fake 8-team league built from real players and projections._
+_Screenshots use demo mode: a fake 8-team league drafted from real players and projections.
+Regenerate them with `cd frontend && npm run screenshots`._
