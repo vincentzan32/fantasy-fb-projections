@@ -28,10 +28,18 @@ def _pitch(ctx: AdvisorContext, side: dict) -> str:
         s = (f"by my projections it costs your lineup about {-per_week:.1f} points a week, "
              "but it balances your roster")
     if po_b is not None and po_a is not None and 0.02 < po_b < 0.98 and po_a - po_b >= 0.01:
-        s += f" and moves your playoff odds from {po_b:.0%} to {po_a:.0%}"
+        s += f" and moves your playoff odds from {_pcts(po_b, po_a)}"
     elif title_b is not None and title_a is not None and title_a - title_b >= 0.005:
-        s += f" and nudges your title odds from {title_b:.0%} to {title_a:.0%}"
+        s += f" and nudges your title odds from {_pcts(title_b, title_a)}"
     return s
+
+
+def _pcts(before: float, after: float) -> str:
+    """'8% to 9%', or one decimal when whole percents would read '8% to 8%'."""
+    a, b = f"{before:.0%}", f"{after:.0%}"
+    if a == b:
+        a, b = f"{before:.1%}", f"{after:.1%}"
+    return f"{a} to {b}"
 
 
 def two_team(ctx: AdvisorContext, trade: dict) -> str:

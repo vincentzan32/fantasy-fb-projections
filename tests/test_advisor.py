@@ -285,3 +285,9 @@ def test_report_is_deterministic_and_json_ready():
     assert s1 == json.dumps(r2, sort_keys=True)
     assert r1["team"]["team_id"] == "T0" and r1["week"] == 3
     assert set(r1) >= {"start_sit", "waivers", "streaming", "ir", "trades", "odds", "notes"}
+
+
+def test_messages_never_say_8_percent_to_8_percent():
+    from ffproj.advisor.messages import _pcts
+    assert _pcts(0.081, 0.084) == "8.1% to 8.4%"
+    assert _pcts(0.08, 0.12) == "8% to 12%"
