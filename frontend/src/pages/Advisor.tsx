@@ -285,7 +285,8 @@ function ChatPanel({ teamId }: { teamId: string }) {
   const send = async (q: string) => {
     const message = q.trim()
     if (!message || sending) return
-    const history: ChatTurn[] = msgs.filter((m) => !m.error).map(({ role, content }) => ({ role, content }))
+    // The server reads only the last 10 turns (and rejects more than 20), so send just those.
+    const history: ChatTurn[] = msgs.filter((m) => !m.error).slice(-10).map(({ role, content }) => ({ role, content }))
     setMsgs((m) => [...m, { role: 'user', content: message }])
     setText('')
     setSending(true)
