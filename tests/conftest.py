@@ -20,3 +20,11 @@ def db_engine():
     yield engine
     Base.metadata.drop_all(engine)
     engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    """Every test starts with full rate-limit buckets: they live in the API process, which
+    the tests share."""
+    from ffproj.api.ratelimit import limiter
+    limiter.reset()

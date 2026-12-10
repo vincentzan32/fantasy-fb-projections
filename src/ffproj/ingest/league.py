@@ -496,12 +496,23 @@ def fetch_espn(league_id: str, players: pd.DataFrame, season: int,
 
 
 CACHE_SIZE = 64  # most recently used leagues kept in memory
+CACHE_TTL = 600   # seconds a fetched league is reused before asking the platform again
 _cache: OrderedDict = OrderedDict()
 
 
+def is_cached(key: str, season: int, ttl_seconds: int = CACHE_TTL) -> bool:
+    """Whether fetch_league would answer from memory, without calling the platform."""
+    try:
+        platform, league_id = parse_league_key(key)
+    except BadLeagueKey:
+        return False
+    hit = _cache.get((f"{platform}:{league_id}", season))
+    return hit is not None and time.time() - hit[0] < ttl_seconds
+
+
 def fetch_league(players: pd.DataFrame, settings: Settings | None = None,
-                 season: int | None = None, ttl_seconds: int = 600, key: str | None = None
-                 ) -> tuple[League, list]:
+                 season: int | None = None, ttl_seconds: int = CACHE_TTL,
+                 key: str | None = None) -> tuple[League, list]:
     """Fetch a league by key (default: the site's own league), cached for `ttl_seconds`.
 
     Raises RuntimeError when no key is given and no league is configured, and LeagueError

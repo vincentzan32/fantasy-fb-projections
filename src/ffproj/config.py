@@ -110,6 +110,12 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     anthropic_model: str = ""
 
+    # Rate limits (api/ratelimit.py). CLIENT_IP_HEADER: the header a proxy in front of the
+    # app writes the caller's IP into (X-Real-IP on Railway); blank = the connection's
+    # address. Set it only behind a proxy that overwrites the header.
+    rate_limits: bool = True
+    client_ip_header: str = ""
+
     scoring: ScoringRules = LEAGUE_SCORING
 
 
