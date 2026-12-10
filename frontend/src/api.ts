@@ -60,7 +60,8 @@ export interface LeagueInfo {
   playoff_teams: number
   slots: Record<string, number>
   teams: LeagueTeam[]
-  unmatched_players: { team: string; name: string; position: string }[]
+  unmatched_players: Record<string, string>[]
+  notes: string[]
 }
 
 export interface TeamOdds {

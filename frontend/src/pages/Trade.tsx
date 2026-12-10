@@ -46,6 +46,9 @@ export default function Trade() {
     <div>
       <PageTitle title="Trade evaluator"
         sub={`Simulates the rest of the regular season (weeks ${league.data.current_week}–${league.data.regular_season_weeks}) before and after the trade, with the same random draws in both worlds.`} />
+      {league.data.notes.map((n) => (
+        <p key={n} className="card mb-3 px-4 py-2 text-sm" role="note">Note: {n}</p>
+      ))}
       <div className="grid gap-4 md:grid-cols-2">
         <TeamPicker label="Team A" teams={teams} value={ta} exclude={tb} onChange={(v) => { setTa(v); setResult(null) }}
           team={teamA} selected={give[ta]} onToggle={(pid) => toggle(ta, pid)} />
