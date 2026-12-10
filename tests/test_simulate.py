@@ -227,3 +227,99 @@ def test_team_score_includes_kicker_and_defense_draws():
     draws = draw_players(book, set(rosters["1"]), [14], 20_000, np.random.default_rng(0))
     pts = team_scores(rosters, book, draws, [14], {"WR": 1, "K": 1, "DEF": 1})["1"][0]
     assert pts.mean() == pytest.approx(24.0, abs=0.2)  # 10 + 8 + 6, no extra noise
+
+
+# --------------------------------------------------------------------------- fast lineups
+def _reference_lineup(player_ids, week_proj, slots):
+    """The original pandas implementation, kept as the specification."""
+    from ffproj.simulate.league import SLOT_ELIGIBILITY
+    avail = week_proj.reindex([p for p in player_ids if p in week_proj.index])
+    avail = avail.sort_values("mean", ascending=False, kind="stable")
+    starters = []
+    for slot in sorted((s for s in slots if s in SLOT_ELIGIBILITY),
+                       key=lambda s: len(SLOT_ELIGIBILITY[s])):
+        for _ in range(slots[slot]):
+            pick = avail[avail["position"].isin(SLOT_ELIGIBILITY[slot])
+                         & ~avail.index.isin(starters)]
+            if not pick.empty:
+                starters.append(pick.index[0])
+    return starters
+
+
+def test_fast_lineups_match_the_reference_implementation():
+    from ffproj.simulate.engine import choose_lineup, lineup_from_lookup, week_lookup
+    rng = np.random.default_rng(5)
+    positions = rng.choice(["QB", "RB", "WR", "TE", "K", "DEF"], 300)
+    proj = pd.DataFrame({"position": positions, "mean": rng.uniform(0, 25, 300)},
+                        index=[f"p{i}" for i in range(300)])
+    slots = {"QB": 1, "RB": 2, "WR": 2, "TE": 1, "FLEX": 1, "SUPER_FLEX": 1, "K": 1,
+             "DEF": 1}
+    lookup = week_lookup(proj)
+    for _ in range(300):
+        roster = list(rng.choice(proj.index, 16, replace=False)) + ["not-projected"]
+        ref = _reference_lineup(roster, proj, slots)
+        assert choose_lineup(roster, proj, slots) == ref
+        assert lineup_from_lookup(roster, lookup, slots) == ref
+
+
+def test_lineup_never_starts_a_player_twice_or_out_of_position():
+    from ffproj.simulate.engine import choose_lineup
+    from ffproj.simulate.league import SLOT_ELIGIBILITY
+    proj = pd.DataFrame({"position": ["RB", "RB", "WR"], "mean": [20.0, 15.0, 10.0]},
+                        index=["r1", "r2", "w1"])
+    slots = {"RB": 1, "WR": 1, "FLEX": 2, "QB": 1}
+    starters = choose_lineup(["r1", "r1", "r2", "w1"], proj, slots)
+    assert sorted(starters) == ["r1", "r2", "w1"]  # duplicate id ignored; QB left empty
+    assert len(set(starters)) == len(starters)
+    assert all(proj.loc[p, "position"] in SLOT_ELIGIBILITY["FLEX"] for p in starters)
+
+
+# --------------------------------------------------------------------------- season split
+def test_season_odds_from_scores_matches_playoff_odds():
+    from ffproj.simulate.engine import draw_players, season_odds, team_scores
+    league, book = _league()
+    rosters = {t.team_id: t.player_ids for t in league.teams}
+    rng = np.random.default_rng(4)
+    draws = draw_players(book, {p for r in rosters.values() for p in r}, league.sim_weeks,
+                         3000, rng)
+    scores = team_scores(rosters, book, draws, league.sim_weeks, league.slots)
+    direct = playoff_odds(league, book, 3000, 4, rosters, draws)
+    pd.testing.assert_frame_equal(season_odds(league, scores), direct)
+
+
+# --------------------------------------------------------------------------- multi-team moves
+def test_apply_moves_three_way_trade_and_waivers():
+    from ffproj.simulate.engine import apply_moves
+    rosters = {"A": ["a1", "a2"], "B": ["b1"], "C": ["c1"]}
+    after = apply_moves(rosters, [("a1", "A", "B"), ("b1", "B", "C"), ("c1", "C", "A")],
+                        adds={"A": ["fa1"]}, drops={"A": ["a2"]})
+    assert after == {"A": ["c1", "fa1"], "B": ["a1"], "C": ["b1"]}
+    assert rosters["A"] == ["a1", "a2"]  # input untouched
+    assert sorted(p for r in after.values() for p in r) == ["a1", "b1", "c1", "fa1"]
+
+
+@pytest.mark.parametrize("kwargs,msg", [
+    ({"transfers": [("b1", "A", "B")]}, "not on team A"),
+    ({"transfers": [("a1", "A", "B"), ("a1", "A", "C")]}, "traded twice"),
+    ({"transfers": [("a1", "A", "A")]}, "itself"),
+    ({"transfers": [("a1", "A", "Z")]}, "unknown team"),
+    ({"adds": {"A": ["b1"]}}, "already on a roster"),
+    ({"drops": {"A": ["zz"]}}, "to drop"),
+])
+def test_apply_moves_rejects_impossible_moves(kwargs, msg):
+    from ffproj.simulate.engine import apply_moves
+    with pytest.raises(ValueError, match=msg):
+        apply_moves({"A": ["a1"], "B": ["b1"], "C": ["c1"]}, **kwargs)
+
+
+def test_evaluate_moves_three_teams_is_deterministic_and_reports_each_team():
+    from ffproj.simulate.engine import evaluate_moves
+    league, book = _league()
+    # T3 has the best players: send T3's WR to T0, T0's WR to T1, T1's WR to T3.
+    moves = [("T3-WR", "T3", "T0"), ("T0-WR", "T0", "T1"), ("T1-WR", "T1", "T3")]
+    r1 = evaluate_moves(league, book, moves, n_sims=2000, seed=2)
+    r2 = evaluate_moves(league, book, moves, n_sims=2000, seed=2)
+    assert r1 == r2
+    assert sorted(r1["teams"]) == ["T0", "T1", "T3"]
+    assert r1["teams"]["T0"]["ros_points_delta"] > 0   # got the best WR
+    assert r1["teams"]["T3"]["ros_points_delta"] < 0   # gave it up for a worse one
