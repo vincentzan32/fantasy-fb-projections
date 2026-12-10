@@ -70,6 +70,16 @@ def test_system_prompt_has_the_summary_and_ground_rules(tools):
     assert "Never invent stats" in s and "a_rb3" in s and "Team T0" in s
 
 
+def test_numbers_given_to_the_model_have_one_decimal(tools):
+    import re
+
+    assert chat.tidy({"a": 136.0349, "b": [2.25, 3], "c": "44%", "d": None}) == {
+        "a": 136.0, "b": [2.2, 3], "c": "44%", "d": None}
+    summary = chat.compact_report(tools.report())
+    assert not re.search(r"\d\.\d{2,}", str(summary)), summary
+    assert not re.search(r"\d\.\d{2,}", str(tools.run("get_player", {"name": "a_rb3"})))
+
+
 # ----------------------------------------------------------------- tools
 def test_compare_players(tools):
     r = tools.compare_players("a_rb3", "a_wr3")
