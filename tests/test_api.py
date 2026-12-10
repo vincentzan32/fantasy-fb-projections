@@ -339,10 +339,13 @@ def test_service_demo_league_by_key(monkeypatch):
 
     class Demo(Service):
         def book(self, scoring=None):
+            self._book_keys["ppr"] = ("batch-1",)
             return 2026, book
 
-    lg, unmatched = Demo(None).league("demo")
+    svc = Demo(None)
+    lg, unmatched = svc.league("demo")
     assert lg.key == "demo" and len(lg.teams) == 8 and unmatched == []
+    assert svc.league("demo")[0] is lg  # drafted once per projection batch
     monkeypatch.setattr(get_settings(), "league_platform", "sleeper")
     monkeypatch.setattr(get_settings(), "league_id", "")
     with pytest.raises(RuntimeError, match="connect a league"):

@@ -61,6 +61,7 @@ class Service:
         self._advice: dict[tuple, dict] = {}
         self._advice_lock = threading.Lock()
         self._provider: tuple[tuple, llm.Provider] | None = None
+        self._demo: tuple[tuple, object] | None = None  # (book key, demo league)
 
     # ------------------------------------------------------------------ basics
     def _scalar(self, sql: str, **params):
@@ -191,9 +192,13 @@ class Service:
         if parse_league_key(key)[0] == "demo":
             if not book:
                 raise RuntimeError("no projections stored yet")
-            lg = demo_league(book, season)
-            lg.key = "demo"
-            return lg, []
+            # Drafted from the projections, so rebuilt only when they change.
+            book_key = self._book_keys.get(DEFAULT_FORMAT)
+            if self._demo is None or self._demo[0] != book_key or book_key is None:
+                lg = demo_league(book, season)
+                lg.key = "demo"
+                self._demo = (book_key, lg)
+            return self._demo[1], []
         return fetch_league(self.players(), season=season, key=key)
 
     # ------------------------------------------------------------------ advisor
