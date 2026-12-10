@@ -203,13 +203,17 @@ def training_targets(history: pd.DataFrame) -> pd.DataFrame:
 
 def inference_targets(season: int, week: int, roster_weeks: pd.DataFrame,
                       games: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
-    """Rows for an upcoming week: active-roster players whose team has a game that week."""
-    r = roster_weeks[(roster_weeks["season"] == season) & (roster_weeks["week"] == week)
-                     & (roster_weeks["status"] == "ACT")]
-    if r.empty:  # roster not published yet: fall back to the latest roster week this season
-        latest = roster_weeks.loc[roster_weeks["season"] == season, "week"].max()
-        r = roster_weeks[(roster_weeks["season"] == season) & (roster_weeks["week"] == latest)
-                         & (roster_weeks["status"] == "ACT")]
+    """Rows for an upcoming week: active-roster players whose team has a game that week.
+
+    Each team's roster is its latest published one up to `week`, chosen per team: a team on
+    bye in the newest roster week has no rows that week, and a league-wide "latest week"
+    would drop all of its players from every later week.
+    """
+    r = roster_weeks[(roster_weeks["season"] == season) & (roster_weeks["week"] <= week)]
+    latest = r.groupby("team")["week"].transform("max")
+    r = r[(r["week"] == latest) & (r["status"] == "ACT")]
+    # A player traded mid-season appears on two teams' latest rosters: keep the newer one.
+    r = r.sort_values("week", ascending=False).drop_duplicates("player_id")
     g = games[(games["season"] == season) & (games["week"] == week)
               & (games["game_type"] == "REG")]
     home = g[["game_id", "home_team", "away_team"]].rename(

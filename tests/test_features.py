@@ -198,3 +198,24 @@ def test_special_features_are_numeric_and_include_position():
     assert all(f[c].dtype == "float64" for c in cols if c != "position")
     assert set(f.loc[f.position.isin(["K", "DEF"]), "position"].astype(str)) == {"K", "DEF"}
 
+
+def test_inference_uses_each_teams_latest_roster_through_byes():
+    """Team AAA is on bye in the newest roster week (no rows): its players must still be
+    projected for later weeks from AAA's previous roster."""
+    pw, snaps, games, players = synthetic_league()
+    rosters = pw[["player_id", "season", "week", "team", "position"]].assign(status="ACT")
+    rosters = rosters[(rosters.season == 2023) & (rosters.week <= 4)]
+    rosters = rosters[~((rosters.week == 4) & (rosters.team == "AAA"))]  # AAA's bye week
+    up = inference_targets(2023, 6, rosters, games, players)
+    assert {"AAA-QB", "AAA-K"} <= set(up.player_id)
+    assert len(up) == 4 * len(POSITIONS)
+
+
+def test_inference_prefers_newest_team_after_a_trade():
+    pw, snaps, games, players = synthetic_league()
+    rosters = pw[["player_id", "season", "week", "team", "position"]].assign(status="ACT")
+    rosters = rosters[(rosters.season == 2023) & (rosters.week <= 4)].copy()
+    traded = (rosters.player_id == "AAA-WR") & (rosters.week == 4)
+    rosters.loc[traded, "team"] = "BBB"  # traded to BBB in week 4
+    up = inference_targets(2023, 5, rosters, games, players).set_index("player_id")
+    assert up.loc["AAA-WR", "team"] == "BBB"
