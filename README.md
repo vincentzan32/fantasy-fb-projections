@@ -29,6 +29,8 @@ Sleeper or public ESPN league from the browser, in full-PPR, half-PPR or standar
   format (full PPR, half PPR or standard), and anything else that differs, like 6-point
   passing TDs, is listed as a note. No accounts: the browser remembers your league and
   team. Design notes: [docs/multi-league.md](docs/multi-league.md).
+- **Works on phones:** every page fits a phone screen, with a menu button for the pages
+  and tables that keep the key numbers in view (see [Screenshots](#screenshots)).
 
 ## Results (held-out 2025 season)
 
@@ -227,6 +229,20 @@ an overall bucket shared by everyone ([ratelimit.py](src/ffproj/api/ratelimit.py
   (`X-Real-IP` on Railway). It's off by default because a caller could forge that header
   when no proxy overwrites it.
 
+### Phones
+- **The same pages, laid out for a small screen**, rather than a separate mobile site.
+  Tailwind breakpoints do most of it: below 1024px the row of page links becomes a menu
+  button, and grids collapse to one column.
+- **Tables keep the numbers that matter in view.** On a phone the projections table shows
+  rank, player and points, with team, opponent, manager and the 80% range tucked under
+  them. The playoff table keeps team names pinned while the other columns scroll sideways.
+- **Charts are drawn at the width they're given.** The SVG charts were fixed-width, which
+  pushed pages wider than the screen; a `ResizeObserver` hook now measures the space, and
+  the seed heatmap shrinks its cells to fit.
+- **Touch details:** tooltips open on tap and stay on screen, help text says "tap" where
+  there's no hover, and form fields use 16px text because iOS Safari zooms into smaller ones.
+- `e2e/mobile.spec.ts` runs on an emulated Pixel 7 and fails if any page scrolls sideways.
+
 ### Known limitations
 - The model predicts points *given the player plays*. Injuries are handled only through
   roster status: OUT/IR players are skipped for the current week, and players on reserve
@@ -336,6 +352,10 @@ team, each judged by re-simulating the season, with a chat panel that explains t
 by Sleeper username, league ID or link, or a public ESPN league ID.
 
 <img src="docs/screenshots/connect.png" alt="League dialog" width="512">
+
+**On a phone:**
+
+<img src="docs/screenshots/phone-rankings.png" alt="Projections on a phone" width="300"> <img src="docs/screenshots/phone-playoffs.png" alt="Playoff odds on a phone" width="300">
 
 _Screenshots use demo mode: a fake 8-team league drafted from real players and projections.
 Regenerate them with `cd frontend && npm run screenshots`._
