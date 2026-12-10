@@ -1,0 +1,152 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from ffproj.simulate.distributions import QUANTILE_LEVELS, implied_mean, sample
+from ffproj.simulate.engine import (
+    QCOLS,
+    choose_lineup,
+    evaluate_trade,
+    playoff_odds,
+    start_sit,
+)
+from ffproj.simulate.league import League, Matchup, Team
+
+# ----------------------------------------------------------------- distributions
+
+
+def test_samples_reproduce_the_quantiles():
+    q = np.array([[2.0, 4.0, 8.0, 12.0, 17.0, 23.0, 27.0]])
+    s = sample(q, None, 200_000, np.random.default_rng(0))[0]
+    np.testing.assert_allclose(np.quantile(s, QUANTILE_LEVELS), q[0], atol=0.15)
+
+
+def test_mean_matching_shifts_to_the_mean_projection():
+    q = np.array([[2.0, 4.0, 8.0, 12.0, 17.0, 23.0, 27.0]])
+    s = sample(q, np.array([15.0]), 200_000, np.random.default_rng(0))[0]
+    assert s.mean() == pytest.approx(15.0, abs=0.05)
+
+
+def test_implied_mean_of_symmetric_quantiles_is_the_median():
+    q = np.array([[0.0, 2.0, 5.0, 10.0, 15.0, 18.0, 20.0]])
+    assert implied_mean(q)[0] == pytest.approx(10.0)
+
+
+def test_nan_projection_samples_zero():
+    q = np.array([[np.nan] * 7, [1, 2, 3, 4, 5, 6, 7]], dtype=float)
+    s = sample(q, None, 100, np.random.default_rng(0))
+    assert (s[0] == 0).all() and (s[1] != 0).any()
+
+
+# ----------------------------------------------------------------- start/sit
+
+
+def _proj(mean, spread=1.0, pos="WR"):
+    qs = mean + spread * np.array([-8, -6, -3, 0, 3, 6, 8])
+    return pd.Series({"position": pos, "mean": mean, **dict(zip(QCOLS, qs, strict=True))})
+
+
+def test_start_sit_deterministic_and_sums_to_one():
+    a, b = _proj(15), _proj(12)
+    r1 = start_sit(a, b, n_sims=5000, seed=7)
+    r2 = start_sit(a, b, n_sims=5000, seed=7)
+    assert r1 == r2
+    assert r1["p_a"] + r1["p_b"] == pytest.approx(1.0)
+    assert r1["p_a"] > 0.5
+
+
+def test_start_sit_identical_players_is_coin_flip():
+    r = start_sit(_proj(12), _proj(12), n_sims=20_000, seed=1)
+    assert r["p_a"] == pytest.approx(0.5, abs=0.02)
+
+
+# ----------------------------------------------------------------- lineups
+
+
+def test_lineup_fills_fixed_slots_before_flex():
+    proj = pd.DataFrame({
+        "position": ["QB", "RB", "RB", "RB", "WR", "WR", "WR", "TE", "TE"],
+        "mean": [20, 15, 14, 9, 13, 12, 11, 10, 2],
+    }, index=["qb", "rb1", "rb2", "rb3", "wr1", "wr2", "wr3", "te1", "te2"])
+    slots = {"QB": 1, "RB": 2, "WR": 2, "TE": 1, "FLEX": 1}
+    starters = choose_lineup(list(proj.index), proj, slots)
+    assert set(starters) == {"qb", "rb1", "rb2", "wr1", "wr2", "te1", "wr3"}  # wr3 (11) > rb3 (9)
+
+
+def test_lineup_skips_players_without_projection():
+    proj = pd.DataFrame({"position": ["QB"], "mean": [18.0]}, index=["qb2"])
+    assert choose_lineup(["qb1", "qb2"], proj, {"QB": 1}) == ["qb2"]
+
+
+# ----------------------------------------------------------------- league sims
+
+
+def _league(n_teams=4, weeks_left=(13, 14), playoff_teams=2, records=None):
+    """Each team owns one QB/RB/WR/TE; team i's players are projected at 10 + 2*i."""
+    teams, book_rows = [], []
+    for i in range(n_teams):
+        tid = f"T{i}"
+        pids = [f"{tid}-{p}" for p in ["QB", "RB", "WR", "TE"]]
+        w, losses = (records or {}).get(tid, (6, 6))
+        teams.append(Team(tid, f"Team {i}", pids, wins=w, losses=losses,
+                          points_for=1000 + i))
+        for pid, pos in zip(pids, ["QB", "RB", "WR", "TE"], strict=True):
+            book_rows.append(_proj(10 + 2 * i, pos=pos).rename(pid))
+    proj = pd.DataFrame(book_rows)
+    schedule = []
+    ids = [t.team_id for t in teams]
+    for k, w in enumerate(weeks_left):
+        rot = ids[k % n_teams:] + ids[:k % n_teams]
+        schedule += [Matchup(w, rot[j], rot[n_teams - 1 - j]) for j in range(n_teams // 2)]
+    league = League("test", 2026, weeks_left[0], weeks_left[-1], playoff_teams, teams,
+                    schedule, slots={"QB": 1, "RB": 1, "WR": 1, "TE": 1})
+    return league, {w: proj for w in weeks_left}
+
+
+@pytest.mark.parametrize("tiebreaker", ["points_for", "head_to_head"])
+def test_playoff_odds_probabilities_are_consistent(tiebreaker):
+    league, book = _league()
+    league.tiebreaker = tiebreaker
+    n = 2000 if tiebreaker == "head_to_head" else 5000
+    odds = playoff_odds(league, book, n_sims=n, seed=3)
+    assert odds["playoff_prob"].sum() == pytest.approx(league.playoff_teams)
+    assert odds["first_seed_prob"].sum() == pytest.approx(1.0)
+    for dist in odds["seed_dist"]:
+        assert sum(dist) == pytest.approx(1.0)
+    # Better projected team -> better odds.
+    by_team = odds.set_index("team_id")["playoff_prob"]
+    assert by_team["T3"] > by_team["T0"]
+
+
+def test_playoff_odds_deterministic_with_seed():
+    league, book = _league()
+    a = playoff_odds(league, book, n_sims=3000, seed=11)
+    b = playoff_odds(league, book, n_sims=3000, seed=11)
+    pd.testing.assert_frame_equal(a, b)
+    c = playoff_odds(league, book, n_sims=3000, seed=12)
+    assert not a["expected_wins"].equals(c["expected_wins"])
+
+
+def test_clinched_and_eliminated_teams():
+    # 2 weeks left, top 2 make it. T0 is 12-0 (clinched), T3 is 0-12 (can reach 2 wins max).
+    records = {"T0": (12, 0), "T1": (8, 4), "T2": (8, 4), "T3": (0, 12)}
+    league, book = _league(records=records)
+    odds = playoff_odds(league, book, n_sims=2000, seed=0).set_index("team_id")
+    assert odds.loc["T0", "playoff_prob"] == 1.0
+    assert odds.loc["T3", "playoff_prob"] == 0.0
+
+
+def test_trade_moves_points_between_teams():
+    league, book = _league()
+    # T0 (weak players) gives its WR for T3's (strong) WR: T0 should gain, T3 lose.
+    r = evaluate_trade(league, book, "T0", "T3", ["T0-WR"], ["T3-WR"], n_sims=4000, seed=5)
+    assert r["team_a"]["ros_points_delta"] > 0 > r["team_b"]["ros_points_delta"]
+    # Common random numbers: the gain and loss mirror each other exactly here.
+    assert r["team_a"]["ros_points_delta"] == pytest.approx(-r["team_b"]["ros_points_delta"])
+    assert r["team_a"]["playoff_prob_delta"] > 0
+
+
+def test_trade_rejects_players_not_on_roster():
+    league, book = _league()
+    with pytest.raises(ValueError):
+        evaluate_trade(league, book, "T0", "T3", ["T1-WR"], ["T3-WR"], n_sims=100)
