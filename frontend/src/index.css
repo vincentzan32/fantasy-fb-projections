@@ -242,3 +242,9 @@ body {
     box-shadow: var(--shadow-lg);
   }
 }
+
+/* Phones and touch screens: form fields at 16px, because iOS Safari zooms the page into
+   any field with smaller text when it's focused. Unlayered on purpose, so it beats text-sm. */
+@media (max-width: 639.98px), (pointer: coarse) {
+  input, select, textarea { font-size: 16px; }
+}

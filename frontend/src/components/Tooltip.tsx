@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 // One floating tooltip for the whole app. Marks call show() on pointer/focus and hide() on leave.
 // Content is rendered as React children (text nodes), never as raw HTML.
@@ -15,12 +15,30 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={{ show, hide }}>
       {children}
-      {tip && (
-        <div className="tooltip" style={{ left: tip.x + 14, top: tip.y + 14 }} role="status">
-          {tip.content}
-        </div>
-      )}
+      {tip && <Tip tip={tip} />}
     </Ctx.Provider>
+  )
+}
+
+/** Below-right of the pointer, flipped to the other side of it where it would leave the
+ * screen (on a phone that's most of the time). */
+function Tip({ tip }: { tip: TipState }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState({ left: tip.x + 14, top: tip.y + 14 })
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const { width, height } = el.getBoundingClientRect()
+    let left = tip.x + 14
+    let top = tip.y + 14
+    if (left + width > window.innerWidth - 8) left = Math.max(8, tip.x - 14 - width)
+    if (top + height > window.innerHeight - 8) top = Math.max(8, tip.y - 14 - height)
+    setPos({ left, top })
+  }, [tip])
+  return (
+    <div ref={ref} className="tooltip" style={{ ...pos, maxWidth: 'calc(100vw - 16px)' }} role="status">
+      {tip.content}
+    </div>
   )
 }
 
