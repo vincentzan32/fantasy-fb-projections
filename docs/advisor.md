@@ -1,6 +1,74 @@
 # Advisor
 
-> **Morning summary:** _in progress; written when the work finishes._
+## Morning summary (Dec 10, 2026)
+
+**Done.** The Advisor is built, tested and merged to `main` (CI green). Every checklist
+item below is ticked. It's running locally at http://localhost:5173/advisor.
+
+- **Engine** (no LLM): start/sit against your actual Sleeper lineup, waiver adds and
+  drops, K/DEF streaming, IR moves and stashes, 2-team and 3-way trade ideas, and drafted
+  trade messages. Messages are copy-only; nothing is ever sent.
+- **API:** `GET /advisor/teams`, `GET /advisor/{team_id}` (about 7 s the first time, then
+  cached per projection version and league state, under 0.5 s), `POST /advisor/chat`.
+- **Chat:** Gemini with function calling over our own numbers, at most two LLM calls per
+  question. It has "busy" and "not configured" handling and falls back to Flash-Lite when
+  Flash is overloaded. A Claude provider is written, and a fake provider serves the tests.
+- **Page:** a team picker (defaults to vzhang49), cards for every section with Copy
+  buttons, and a chat panel, in the existing design, light and dark.
+- **Tests:** 197 pytest tests (unit, API with the fake LLM, integration on the real
+  league) and 13 Playwright tests (the 9 existing plus 4 for the Advisor, using the fake
+  LLM). All pass, and CI is green on `main`.
+- **Bug fixed along the way:** projections for weeks 16+ were about 25% too low because
+  those weeks have no Vegas lines yet (see the note under Advisor engine). This skewed
+  playoff odds and trade values.
+
+**What it says for vzhang49 this morning** (20,000 simulations):
+- 100% playoff odds, 44% title odds.
+- Start **Sam LaPorta** over Woody Marks at FLEX: +3.4 points, and your win chance vs
+  Chalsey goes from 66% to 70%. Jahmyr Gibbs is Questionable, so check the news.
+- Add **Emmett Johnson**, drop J.K. Dobbins: title odds go from 44% to 47%.
+- Stream the **Browns D/ST** over the Vikings this week (+2.6 points).
+- No IR stash is worth a roster spot. The trade deadline (week 13) has passed, so the
+  trade ideas are for reference only.
+
+**Key decisions** (details below):
+- The LLM never produces numbers. Projections and the simulator make every
+  recommendation; the LLM can only call five tools over them and explain the results.
+- Moves are judged by **title odds**, not points. You're already in the playoffs, so
+  points in weeks that don't matter count for nothing. The screen weights each week by the
+  chance it matters (the bye week, the rounds you might play).
+- **Screen, then simulate:** a cheap expected-points pass ranks thousands of options, then
+  full Monte Carlo runs on the top dozen, with common random numbers so before and after
+  differ only by the move.
+- **Realistic trades:** the other manager must not lose (win-win ideas first), and the
+  deal must not look lopsided on paper.
+
+**Left / caveats:**
+- The Claude provider is unit-tested but has never been called live (no
+  `ANTHROPIC_API_KEY`).
+- Gemini's free tier is flaky. This morning every full Flash model (3.5 to 3.8) returned
+  503 "high demand", and chat answered via Flash-Lite. If both are busy, the page says
+  "Advisor is busy, try again in a minute".
+- Waiver priority and FAAB aren't modeled. An IR player's return date is unknown, so a
+  stash card is a labeled what-if. Players are simulated independently, so a QB and his WR
+  don't move together.
+- Not deployed yet (Phase 6). On Railway, set `GEMINI_API_KEY` and `MY_TEAM` as variables.
+- `uvicorn --reload` hangs on this Windows machine after a change, so the dev API runs
+  without `--reload`. Restart it after backend changes.
+
+**Try it locally:**
+
+```
+docker compose up -d                                    # Postgres on :5433 (data is loaded)
+.venv/Scripts/uvicorn ffproj.api.main:app --port 8000   # API; restart after backend changes
+cd frontend && npm run dev                              # app on :5173
+```
+
+Open http://localhost:5173/advisor and pick any team from the dropdown. In `.env`:
+`GEMINI_API_KEY` turns on chat, `LLM_PROVIDER=fake` gives canned answers with no network,
+and `GEMINI_MODEL` / `GEMINI_FALLBACK_MODELS` change the models. Tests: `pytest`,
+`cd frontend && npm run e2e`, and opt-in
+`FFPROJ_LIVE_LLM=1 pytest tests/integration/test_live_llm.py`.
 
 ## Checklist
 
@@ -20,7 +88,7 @@ Each item lands on its own branch, merged into `dev` with ruff and tests passing
 - [x] 4. LLM: provider interface (Gemini, Claude, fake) with function calling and error handling
 - [x] 5. Frontend: Advisor page (cards, copy buttons, chat panel)
 - [x] 6. Tests: unit, API (fake LLM), integration (real data), Playwright (fake provider)
-- [ ] 6. Release: all layers green, merge to `main`, CI green
+- [x] 6. Release: all layers green, merge to `main`, CI green
 
 ## Design and tradeoffs
 
