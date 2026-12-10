@@ -174,6 +174,12 @@ combined into a total and spread the same way real lines are. Weeks 14-18 now av
   - **Gemini** (`google-genai`): default model `gemini-3.5-flash`, the newest Flash that
     answered on the key's free tier (3.7 and 3.8 Flash returned "high demand" 503s when I
     tested). Override with `GEMINI_MODEL`. 429 and 503 map to "busy".
+  - **Gemini fallback:** on a 429/503 the same call is retried on `GEMINI_FALLBACK_MODELS`
+    (default `gemini-3.5-flash-lite`), and only when all of them are busy does the user see
+    "busy". On the morning of Dec 10 every full Flash model (3.5 to 3.8) answered 503 "high
+    demand" while Flash-Lite answered in about a second. A question's second call stays on
+    the model that made the first, because it replays that model's thought signatures. The
+    response's `model` field says which model answered.
   - **Claude** (`anthropic`): `ANTHROPIC_MODEL` defaults to `claude-opus-5-5`, at low effort
     for short chat answers. Server-side refusal fallback is on
     (`server-side-fallback-2026-07-01`, `fallbacks="default"`), and 429/529 map to "busy".
