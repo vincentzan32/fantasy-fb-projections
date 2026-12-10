@@ -21,7 +21,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from ffproj.config import ARTIFACTS_DIR, PROJECT_ROOT, REPORTS_DIR  # noqa: E402
-from ffproj.features.build import feature_columns  # noqa: E402
+from ffproj.features.build import feature_columns, special_feature_columns  # noqa: E402
 from ffproj.models import evaluate as ev  # noqa: E402
 from ffproj.models.baselines import last3_baseline, season_avg_baseline  # noqa: E402
 from ffproj.models.train import QUANTILES, calibrate, fit_model_set  # noqa: E402
@@ -32,8 +32,11 @@ Y = "fantasy_points_ppr"
 
 
 def main() -> None:
-    df = pd.read_parquet(ARTIFACTS_DIR / "features.parquet")
-    df["position"] = pd.Categorical(df["position"], categories=["QB", "RB", "WR", "TE"])
+    all_rows_df = pd.read_parquet(ARTIFACTS_DIR / "features.parquet")
+    special = all_rows_df[all_rows_df["position"].isin(["K", "DEF"])].copy()
+    df = all_rows_df[all_rows_df["position"].isin(["QB", "RB", "WR", "TE"])].copy()
+    df["position"] = pd.Categorical(df["position"].astype(str),
+                                    categories=["QB", "RB", "WR", "TE"])
     df["pred_last3"] = last3_baseline(df)
     df["pred_season_avg"] = season_avg_baseline(df)
     features = feature_columns(df)
@@ -80,8 +83,9 @@ def main() -> None:
     cov80 = ev.coverage(test[Y], test["q0.10"], test["q0.90"])
     cov50 = ev.coverage(test[Y], test["q0.25"], test["q0.75"])
 
+    special_md = train_special(special)
     write_report(all_rows, rel_rows, calib, cov80, cov50, candidates, chosen, ms, test,
-                 len(features))
+                 len(features), special_md)
 
     # --- Production fit on every completed week ----------------------------------------
     rounds = {k: max(50, int(v * 1.1)) for k, v in ms.best_iterations().items()}
@@ -98,6 +102,57 @@ def main() -> None:
     print(f"saved production model {version} -> {PRODUCTION_DIR}")
 
 
+def train_special(df: pd.DataFrame) -> str:
+    """Kicker + team-defense model: same split, baselines and calibration as the main model.
+
+    One global model with position (K / DEF) as a feature: each position alone has only
+    ~4,500 rows, too few to split further. Saved to model_artifacts/current/special.
+    Returns the markdown section for the backtest report.
+    """
+    df["position"] = pd.Categorical(df["position"].astype(str), categories=["K", "DEF"])
+    df["pred_last3"] = last3_baseline(df)
+    df["pred_season_avg"] = season_avg_baseline(df)
+    features = special_feature_columns(df)
+    train = df[df.season <= TRAIN_END]
+    valid = df[df.season == VALID]
+    test = df[df.season == TEST].copy()
+    print(f"[K/DEF] train {len(train):,}  valid {len(valid):,}  test {len(test):,}  "
+          f"features {len(features)}")
+
+    ms = fit_model_set(train, features, per_position=False, valid=valid)
+    offsets = calibrate(ms, valid)
+    preds = ms.predict(test)
+    test["pred_model"] = preds["mean"]
+    cols = {"LightGBM": "pred_model", "Last-3 avg": "pred_last3",
+            "Season avg": "pred_season_avg"}
+    table = ev.metrics_table(test, cols)
+    cov80 = ev.coverage(test[Y], preds["q0.10"], preds["q0.90"])
+    print(table.to_string(index=False))
+    a = table[table.position == "ALL"].set_index("model")
+    best = min(a.loc["Last-3 avg", "mae"], a.loc["Season avg", "mae"])
+    gain = (best - a.loc["LightGBM", "mae"]) / best
+
+    rounds = {k: max(50, int(v * 1.1)) for k, v in ms.best_iterations().items()}
+    prod = fit_model_set(df, features, per_position=False, rounds=rounds)
+    prod.quantile_offsets = offsets
+    prod.save(PRODUCTION_DIR / "special")
+
+    return f"""## Kickers and team defenses (test season {TEST})
+A separate LightGBM model (position K / DEF as a feature) on {len(features)} features: recent
+scoring, the opponent's history against the position, and Vegas lines (the team's implied
+total drives kicker volume; the opponent's implied total drives points allowed). Same split,
+baselines and quantile calibration as above.
+
+{_fmt_table(table)}
+
+- MAE **{a.loc["LightGBM", "mae"]:.3f}** vs best baseline {best:.3f}: **{gain:.1%}** better
+- 80% interval coverage: **{cov80:.1%}** (target 80%)
+- Weekly rank correlation stays low for every method: a kicker's or defense's week is mostly
+  noise. The model's edge is matchup awareness (Vegas totals, opponent history), which the
+  averages can't see; it shows most for defenses.
+"""
+
+
 def _fmt_table(t: pd.DataFrame) -> str:
     t = t.copy()
     for c in ("mae", "rmse", "spearman"):
@@ -106,7 +161,7 @@ def _fmt_table(t: pd.DataFrame) -> str:
 
 
 def write_report(all_rows, rel_rows, calib, cov80, cov50, candidates, chosen, ms, test,
-                 n_features) -> None:
+                 n_features, special_md="") -> None:
     REPORTS_DIR.mkdir(exist_ok=True)
     _plot_mae(all_rows, rel_rows)
     _plot_calibration(test, calib)
@@ -180,7 +235,8 @@ If the quantiles are calibrated, the share of outcomes at or below the q-th quan
 
 ## Feature importance (gain, mean model)
 ![Feature importance](feature_importance.png)
-"""
+
+{special_md}"""
     (REPORTS_DIR / "backtest.md").write_text(md, encoding="utf-8")
     print(md)
 

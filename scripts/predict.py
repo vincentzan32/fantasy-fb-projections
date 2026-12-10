@@ -21,7 +21,7 @@ def main() -> None:
     week = min(book)
     proj = book[week].reset_index()
     print(f"\nTop projections, week {week}")
-    for pos in ["QB", "RB", "WR", "TE"]:
+    for pos in ["QB", "RB", "WR", "TE", "K", "DEF"]:
         top = proj[proj.position == pos].nlargest(5, "mean")
         print(f"\n{pos}")
         print(top[["player_name", "team", "opponent", "q0.10", "mean", "q0.90"]]

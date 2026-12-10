@@ -15,6 +15,8 @@ exact same function, so features can't drift between training and serving.
 import numpy as np
 import pandas as pd
 
+from ffproj.config import ALL_POSITIONS
+
 # Per-game stats we roll. td_total and offense_pct are derived in `prepare_history`.
 ROLL_STATS = [
     "fantasy_points_ppr", "targets", "receptions", "carries", "rushing_yards",
@@ -100,6 +102,8 @@ def _game_context(targets: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     # nflverse spread_line is positive when the home team is favored.
     df["team_spread"] = np.where(home, df["spread_line"], -df["spread_line"])
     df["implied_team_total"] = df["total_line"] / 2 + df["team_spread"] / 2
+    # What Vegas expects the opponent to score: the main signal for a team defense.
+    df["opp_implied_total"] = df["total_line"] - df["implied_team_total"]
     df["rest_days"] = np.where(home, df["home_rest"], df["away_rest"])
     df["opp_rest_days"] = np.where(home, df["away_rest"], df["home_rest"])
     df["is_dome"] = df["roof"].isin(["dome", "closed"]).astype(int)
@@ -153,23 +157,42 @@ def build_features(targets: pd.DataFrame, history: pd.DataFrame, games: pd.DataF
     birth = pd.to_datetime(df["player_id"].map(bd), errors="coerce")
     df["age"] = (pd.to_datetime(df["game_date"]) - birth).dt.days / 365.25
 
-    df["position"] = pd.Categorical(df["position"], categories=["QB", "RB", "WR", "TE"])
+    df["position"] = pd.Categorical(df["position"], categories=list(ALL_POSITIONS))
     df = df.drop(columns=["last_season", "last_week", "def_season", "t_join", "ref_week"])
     df = df.reset_index(drop=True)
     # Fixed dtypes regardless of input: an int column becomes float as soon as one row is
     # missing, and we want training and inference frames to be identical in schema.
-    num = [c for c in feature_columns(df) if c != "position"]
+    num = [c for c in dict.fromkeys(feature_columns(df) + special_feature_columns(df))
+           if c != "position"]
     df[num] = df[num].astype("float64")
     return df
 
 
 def feature_columns(df: pd.DataFrame) -> list[str]:
     """Columns the model trains on (everything that isn't an id, label, or raw stat)."""
-    prefixes = ("roll", "std_", "def_", "prev_season_")
+    # "def_roll"/"def_std" (opponent-vs-position features), not raw "def_" defense stats.
+    prefixes = ("roll", "std_", "def_roll", "def_std", "prev_season_")
     extra = ["games_season", "games_career", "weeks_since_last_game", "is_home", "team_spread",
              "total_line", "implied_team_total", "rest_days", "opp_rest_days", "div_game",
              "is_dome", "age", "week", "position"]
     return [c for c in df.columns if c.startswith(prefixes)] + [c for c in extra if c in df]
+
+
+def special_feature_columns(df: pd.DataFrame) -> list[str]:
+    """Features for the kicker / team-defense model.
+
+    Kickers and defenses have no targets, carries or snap shares, so this is the subset that
+    means something for them: recent and season scoring, how the opponent has fared against
+    the position, and the game environment (Vegas totals drive both kicker volume and
+    points allowed).
+    """
+    cols = [f"{w}_fantasy_points_ppr" for w in ("roll3", "roll5", "std")]
+    cols += ["roll8_fp_std", "roll5_fp_max", "def_roll5_pts_allowed", "def_std_pts_allowed",
+             "prev_season_ppg", "prev_season_games", "games_season", "games_career",
+             "weeks_since_last_game", "is_home", "team_spread", "total_line",
+             "implied_team_total", "opp_implied_total", "rest_days", "opp_rest_days",
+             "div_game", "is_dome", "week", "position"]
+    return [c for c in cols if c in df.columns]
 
 
 def training_targets(history: pd.DataFrame) -> pd.DataFrame:
@@ -195,6 +218,9 @@ def inference_targets(season: int, week: int, roster_weeks: pd.DataFrame,
         columns={"away_team": "team", "home_team": "opponent"})
     sched = pd.concat([home, away], ignore_index=True)
     out = r[["player_id", "team", "position"]].merge(sched, on="team", how="inner")
+    # Every team playing this week fields a defense; its player_id is the team code.
+    defenses = sched.assign(player_id=sched["team"], position="DEF")
+    out = pd.concat([out, defenses[out.columns]], ignore_index=True)
     out["season"], out["week"] = season, week
     names = players.set_index("gsis_id")["name"]
     out["player_name"] = out["player_id"].map(names)
