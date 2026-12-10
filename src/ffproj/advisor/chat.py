@@ -85,6 +85,19 @@ def pp(d) -> str | None:
     return None if d is None else f"{d * 100:+.1f} pp"
 
 
+def tidy(x):
+    """Round every float to one decimal, recursively. The model tends to repeat numbers
+    verbatim, and "136.03 points" reads as false precision. Probabilities never reach here
+    as floats: they're formatted as percentages first."""
+    if isinstance(x, float):
+        return round(x, 1)
+    if isinstance(x, dict):
+        return {k: tidy(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [tidy(v) for v in x]
+    return x
+
+
 def who(p: dict | None) -> str | None:
     if not p:
         return None
@@ -155,7 +168,7 @@ def compact_report(rep: dict, section: str = "all", limit: int | None = None,
             "stashes": [{
                 "player": who(s["player"]), "status": s["status"],
                 "injury": s["body_part"], "sleeper_note": s["notes"],
-                "form": (f"{s['form']['ppg']} pts/game in {s['form']['games']} games "
+                "form": (f"{s['form']['ppg']:.1f} pts/game in {s['form']['games']} games "
                          f"({s['form']['season']}, last played week "
                          f"{s['form']['last_week']})") if s.get("form") else None,
                 "if_he_returns": "title odds " + (_odds_change(
@@ -198,7 +211,7 @@ def compact_report(rep: dict, section: str = "all", limit: int | None = None,
                          "three_way": [three(t) for t in cut(tr["three_way"])]}
     if section == "all":
         out["notes"] = rep["notes"]
-    return out
+    return tidy(out)
 
 
 # --------------------------------------------------------------------------- tools
@@ -239,7 +252,7 @@ class AdvisorTools:
         if fn is None:
             return {"error": f"unknown tool {name}"}
         try:
-            return fn(**(args or {}))
+            return tidy(fn(**(args or {})))
         except TypeError as e:
             return {"error": f"bad arguments for {name}: {e}"}
         except LookupError as e:
