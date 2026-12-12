@@ -97,6 +97,8 @@ export interface PlayoffOdds {
   tiebreaker: string
   n_sims: number
   playoff_weeks: number[]
+  median_game?: boolean
+  reseed?: boolean
   teams: TeamOdds[]
 }
 

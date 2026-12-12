@@ -200,7 +200,8 @@ def playoff_odds(request: Request, n_sims: int = Query(sim.DEFAULT_SIMS, ge=500,
     return {"league": league.name, "season": league.season,
             "weeks_remaining": league.remaining_weeks, "playoff_teams": league.playoff_teams,
             "tiebreaker": league.tiebreaker, "n_sims": n_sims,
-            "playoff_weeks": league.playoff_weeks,
+            "playoff_weeks": league.playoff_weeks, "median_game": league.median_game,
+            "reseed": league.reseed,
             "teams": odds.replace({np.nan: None}).to_dict(orient="records")}
 
 

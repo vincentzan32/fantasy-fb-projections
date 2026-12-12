@@ -85,8 +85,8 @@ class Evaluator:
         row = self.odds().loc[team_id]
         unsettled = max(0.1, 1.0 - max(row["seed_dist"]))
         plays = row.get("round_play_prob")
-        po = {w: plays[r] for r, w in enumerate(self.league.playoff_weeks)
-              if isinstance(plays, list) and r < len(plays)}
+        po = {w: plays[r] for r, weeks in enumerate(self.league.bracket_rounds)
+              for w in weeks if isinstance(plays, list) and r < len(plays)}
         reg = set(self.league.remaining_weeks)
         return {w: unsettled if w in reg else po.get(w, 1.0) for w in self.weeks}
 
