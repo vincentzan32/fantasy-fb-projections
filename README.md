@@ -3,6 +3,9 @@
 ML-powered fantasy football projections with Monte Carlo start/sit, trade, and playoff-odds
 simulation. Built for an 8-team full-PPR Sleeper league, and anyone can connect their own
 Sleeper or public ESPN league from the browser, in full-PPR, half-PPR or standard scoring.
+League shape comes from the platform: any number of teams, any playoff size, lineup slots
+(superflex, extra flexes, K/DEF), one- or two-week playoff rounds, re-seeding and median
+scoring.
 
 **Live app:** https://fantasy-fb-projections.vercel.app
 
@@ -175,9 +178,16 @@ drift between training and serving, and a test checks this too. Features include
 - **Rest-of-season projections** use form "as of now" with each future week's opponent,
   Vegas line and bye (`build_features(..., asof=...)`). Without that, week 17 would look
   like the player had missed three games.
-- **Playoff bracket:** brackets are encoded as data (seeds, or "winner of game k"), with no
-  reseeding and higher seed winning ties, which are Sleeper's defaults. All 10,000 brackets
-  are simulated at once with numpy indexing. Weeks already played use real scores.
+- **Playoff bracket:** the bracket for any playoff size is generated, not hardcoded: the
+  field is padded to the next power of two and seeded the standard way (1 v 8, 4 v 5, ...),
+  so when it isn't a power of two the top seeds get first-round byes (6 teams: seeds 1-2
+  wait for the 4v5 and 3v6 winners). It's stored as data (seeds, or "winner of game k"),
+  and the higher seed wins ties. Fixed brackets by default; leagues set to re-seed pair the
+  best survivor with the worst each round. A two-week round adds up both weeks. All 10,000
+  brackets are simulated at once with numpy indexing. Weeks already played use real scores.
+- **Median scoring:** in leagues that use it, each regular-season week every team also
+  plays the league median (a win for a top-half score). It counts in the standings but not
+  in head-to-head tiebreaks.
 - **Deterministic:** everything is seeded, and tests assert identical output for a fixed
   seed and that probabilities sum correctly (playoff odds sum to the number of playoff
   spots, and each team's seed distribution sums to 1).
