@@ -9,6 +9,7 @@ Determinism: everything takes a `seed` and draws from one numpy Generator in a f
 """
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
@@ -190,24 +191,36 @@ def season_odds(league: League, scores: dict[str, np.ndarray]) -> pd.DataFrame:
             wins[b] += 1 - a_win
             h2h[a, b] += a_win
             h2h[b, a] += 1 - a_win
+        if league.median_game:
+            # Every team also plays the league median: a win for a top-half score. With an
+            # even team count the median falls between the two middle scores, so exactly
+            # half the league wins. Median games don't count as head-to-head results.
+            week = np.array([scores[t][wi] for t in team_ids])  # (n_teams, n_sims)
+            med = np.median(week, axis=0)
+            wins += (week > med) + 0.5 * (week == med)
     for t in team_ids:
         pf[ix[t]] += scores[t][:n_reg].sum(axis=0)
 
     seeds = _rank(wins, pf, h2h, league.tiebreaker)  # (n_teams, n_sims), 1 = best
-    k = league.playoff_teams
+    k = min(league.playoff_teams, n_t)
+    rounds_weeks = league.bracket_rounds
 
     champ = finals = None
-    if league.playoff_weeks and k in BRACKETS:
-        # Playoff scores per team and round: real points for completed weeks, else simulated.
-        po = np.zeros((n_t, len(league.playoff_weeks), n_sims))
-        for r, w in enumerate(league.playoff_weeks):
-            for t in team_ids:
-                if (t, w) in league.actual_scores:
-                    po[ix[t], r] = league.actual_scores[(t, w)]
-                elif w in sim_weeks:
-                    po[ix[t], r] = scores[t][sim_weeks.index(w)]
-        rounds: list[np.ndarray] = []
-        champ, finals = _simulate_bracket(seeds, po, k, rounds)
+    rounds: list[np.ndarray] = []
+    # Simulate the bracket only when the league's playoff weeks match its playoff size
+    # (one entry per round); otherwise report playoff odds without title odds.
+    if k >= 2 and len(rounds_weeks) == n_rounds(k):
+        # Playoff scores per team and round (a two-week round adds both weeks): real points
+        # for completed weeks, else simulated.
+        po = np.zeros((n_t, len(rounds_weeks), n_sims))
+        for r, round_weeks in enumerate(rounds_weeks):
+            for w in round_weeks:
+                for t in team_ids:
+                    if (t, w) in league.actual_scores:
+                        po[ix[t], r] += league.actual_scores[(t, w)]
+                    elif w in sim_weeks:
+                        po[ix[t], r] += scores[t][sim_weeks.index(w)]
+        champ, finals = _simulate_bracket(seeds, po, k, rounds, reseed=league.reseed)
 
     rows = []
     for t in team_ids:
@@ -234,42 +247,86 @@ def season_odds(league: League, scores: dict[str, np.ndarray]) -> pd.DataFrame:
     return df.sort_values(sort, ascending=False).reset_index(drop=True)
 
 
-# Fixed (non-reseeding) brackets by playoff size. Each round is a list of games; an int is a
-# seed, "Wk" is the winner of game k in the previous round. Matches Sleeper/ESPN defaults:
-# with 6 teams, seeds 1-2 get byes and play the winners of 4v5 and 3v6.
-BRACKETS = {
-    4: [[(1, 4), (2, 3)], [("W0", "W1")]],
-    6: [[(3, 6), (4, 5)], [(1, "W1"), (2, "W0")], [("W0", "W1")]],
-    8: [[(1, 8), (4, 5), (2, 7), (3, 6)], [("W0", "W1"), ("W2", "W3")], [("W0", "W1")]],
-}
+def n_rounds(k: int) -> int:
+    """Bracket rounds for k playoff teams: ceil(log2 k) (4 -> 2, 5..8 -> 3, 9..16 -> 4)."""
+    return max(0, (k - 1).bit_length())
+
+
+@lru_cache(maxsize=64)
+def bracket(k: int) -> tuple:
+    """The fixed (non-reseeding) bracket for k playoff teams, any k >= 2.
+
+    Each round is a tuple of games; a side is an int (a seed) or "Wj" (the winner of game j
+    in the previous round). The field is padded to the next power of two, P, and seeded the
+    standard way (1 v P, then 1's side meets the P/2 side...); a game against a seed above k
+    is a bye. So the top P - k seeds skip round 1, and with 6 teams seeds 1-2 get byes and
+    meet the winners of 4v5 and 3v6, which is Sleeper's and ESPN's default.
+    """
+    if k < 2:
+        raise ValueError("a bracket needs at least 2 teams")
+    order = [1]
+    while len(order) < 2 ** n_rounds(k):  # 1,2 -> 1,4,2,3 -> 1,8,4,5,2,7,3,6
+        size = 2 * len(order)
+        order = [x for s in order for x in (s, size + 1 - s)]
+    sides: list = order
+    rounds = []
+    while len(sides) > 1:
+        games, nxt = [], []
+        for a, b in zip(sides[::2], sides[1::2], strict=True):
+            if isinstance(b, int) and b > k:      # a bye: a advances without playing
+                nxt.append(a)
+            else:
+                nxt.append(f"W{len(games)}")
+                games.append((a, b))
+        rounds.append(tuple(games))
+        sides = nxt
+    return tuple(rounds)
 
 
 def _simulate_bracket(seeds: np.ndarray, po: np.ndarray, k: int,
-                      rounds: list | None = None):
+                      rounds: list | None = None, reseed: bool = False):
     """Play the bracket in every simulation at once.
 
     seeds: (n_teams, n_sims) final seed of each team. po: (n_teams, n_rounds, n_sims) scores.
     Returns (champion team index per sim, finalists array (2, n_sims)). Ties go to the
     higher seed. If `rounds` is a list, each round's participants (array (2 * games,
     n_sims) of team indices) are appended to it.
+
+    reseed: after round 1, instead of following the fixed bracket, the remaining teams are
+    re-sorted by seed and the best plays the worst, second-best the second-worst, and so on.
     """
     n_sims = seeds.shape[1]
     sims = np.arange(n_sims)
     team_at_seed = np.argsort(seeds, axis=0)  # [seed-1, sim] -> team index
+
+    def play(r, ta, tb, winners, playing):
+        sa, sb = po[ta, r, sims], po[tb, r, sims]
+        a_better_seed = seeds[ta, sims] < seeds[tb, sims]
+        a_wins = (sa > sb) | ((sa == sb) & a_better_seed)
+        winners.append(np.where(a_wins, ta, tb))
+        playing += [ta, tb]
+
+    plan = bracket(k)
     prev: list[np.ndarray] = []
     finalists = None
-    for r, games in enumerate(BRACKETS[k]):
-        winners = []
-        playing = []
-        for a, b in games:
-            ta = prev[int(a[1:])] if isinstance(a, str) else team_at_seed[a - 1]
-            tb = prev[int(b[1:])] if isinstance(b, str) else team_at_seed[b - 1]
-            sa, sb = po[ta, r, sims], po[tb, r, sims]
-            a_better_seed = seeds[ta, sims] < seeds[tb, sims]
-            a_wins = (sa > sb) | ((sa == sb) & a_better_seed)
-            winners.append(np.where(a_wins, ta, tb))
-            finalists = np.vstack([ta, tb])
-            playing += [ta, tb]
+    for r in range(len(plan)):
+        winners: list[np.ndarray] = []
+        playing: list[np.ndarray] = []
+        if reseed and r > 0:
+            # Survivors: round-1 byes (seeds 1..byes) plus every winner so far.
+            byes = 2 ** len(plan) - k if r == 1 else 0
+            alive = np.vstack([team_at_seed[s] for s in range(byes)] + prev)
+            order = np.argsort(seeds[alive, sims], axis=0)    # best seed first, per sim
+            alive = np.take_along_axis(alive, order, axis=0)
+            m = len(alive)
+            for i in range(m // 2):
+                play(r, alive[i], alive[m - 1 - i], winners, playing)
+        else:
+            for a, b in plan[r]:
+                ta = prev[int(a[1:])] if isinstance(a, str) else team_at_seed[a - 1]
+                tb = prev[int(b[1:])] if isinstance(b, str) else team_at_seed[b - 1]
+                play(r, ta, tb, winners, playing)
+        finalists = np.vstack(playing[-2:])
         if rounds is not None:
             rounds.append(np.vstack(playing))
         prev = winners
