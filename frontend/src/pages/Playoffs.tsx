@@ -17,7 +17,8 @@ export default function Playoffs() {
         sub={o ? <>
           {o.n_sims.toLocaleString()} simulated seasons · regular season {o.weeks_remaining.length
             ? `week${o.weeks_remaining.length > 1 ? 's' : ''} ${o.weeks_remaining.join(', ')} left` : 'complete'} · top {o.playoff_teams} make
-          it (tiebreak: {o.tiebreaker.replace('_', ' ')}){bracket && <> · playoffs weeks {o.playoff_weeks.join(', ')}</>}
+          it (tiebreak: {o.tiebreaker.replace('_', ' ')}){o.median_game && <> · plus a weekly game vs the median</>}
+          {bracket && <> · playoffs weeks {o.playoff_weeks.join(', ')}{o.reseed && ' (re-seeded each round)'}</>}
         </> : 'Simulating the rest of the season…'} />
       {odds.error && <ErrorBox error={odds.error} />}
       {!o && !odds.error && <Loading label="Simulating 10,000 seasons…" rows={8} />}

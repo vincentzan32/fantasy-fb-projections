@@ -114,6 +114,8 @@ class PlayoffOdds(BaseModel):
     tiebreaker: str
     n_sims: int
     playoff_weeks: list[int] = []
+    median_game: bool = False   # every team also plays the league median each week
+    reseed: bool = False        # playoff bracket re-seeds each round
     teams: list[TeamOdds]
 
 
