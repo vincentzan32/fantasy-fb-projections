@@ -1,10 +1,10 @@
-# fantasy-fb-projections
+# GridironSim
 
 ML-powered fantasy football projections with Monte Carlo start/sit, trade, and playoff-odds
 simulation. Built for an 8-team full-PPR Sleeper league, and anyone can connect their own
 Sleeper or public ESPN league from the browser, in full-PPR, half-PPR or standard scoring.
 
-**Live app:** https://fantasy-fb-projections.vercel.app
+**Live app:** https://gridironsim.vercel.app
 
 ![Weekly projections](docs/screenshots/rankings.png)
 
